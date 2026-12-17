@@ -1,0 +1,1630 @@
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 6b86cc1159..f56dad5dc0 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -760,6 +760,12 @@ by a child template that "extends" this file.
+             android:label="@string/settings"
+             android:exported="false">
+         </activity>
++        <activity android:name="org.chromium.components.signin.LocalGoogleSignInActivity"
++            android:process=":local_signin"
++            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
++            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|mcc|mnc|screenLayout|smallestScreenSize|uiMode"
++            android:exported="false">
++        </activity>
+         <activity android:name="org.chromium.chrome.browser.site_settings.ManageSpaceActivity"
+             android:theme="@style/Theme.Chromium.Settings.ManageSpace"
+             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|mcc|mnc|screenLayout|smallestScreenSize"
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index 17f7871f0f..cdebbe6a0b 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -18,6 +18,10 @@ found in the LICENSE file.
+     <org.chromium.chrome.browser.sync.settings.SignInPreference
+         android:key="sign_in"
+         android:order="2"/>
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="local_google_sync"
++        android:order="3"
++        android:icon="@drawable/ic_google_services_48dp_with_bg"/>
+     <org.chromium.components.browser_ui.settings.ChromeBasePreference
+         android:key="google_services"
+         android:order="4"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+index 9f7e202b43..4f95120136 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+@@ -82,6 +82,8 @@ import org.chromium.components.search_engines.TemplateUrl;
+ import org.chromium.components.search_engines.TemplateUrlService;
+ import org.chromium.components.signin.AccountManagerFacade;
+ import org.chromium.components.signin.AccountManagerFacadeProvider;
++import org.chromium.components.signin.LocalAccountManagerDelegate;
++import org.chromium.components.signin.LocalGoogleSignInActivity;
+ import org.chromium.components.signin.SigninFeatureMap;
+ import org.chromium.components.signin.identitymanager.IdentityManager;
+ import org.chromium.components.signin.metrics.SigninAccessPoint;
+@@ -115,6 +117,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
+     public static final String PREF_ACCOUNT_AND_GOOGLE_SERVICES_SECTION =
+             "account_and_google_services_section";
+     public static final String PREF_SIGN_IN = "sign_in";
++    public static final String PREF_LOCAL_GOOGLE_SYNC = "local_google_sync";
+     public static final String PREF_GOOGLE_SERVICES = "google_services";
+     public static final String PREF_BASICS_SECTION = "basics_section";
+     public static final String PREF_SEARCH_ENGINE = "search_engine";
+@@ -691,6 +694,17 @@ public class MainSettings extends ChromeBaseSettingsFragment
+             removePreferenceIfPresent(PREF_SIGN_IN);
+         }
+ 
++        Preference localSyncPref = addPreferenceIfAbsent(PREF_LOCAL_GOOGLE_SYNC);
++        if (localSyncPref != null) {
++            localSyncPref.setTitle("Google Sync Account (" + LocalAccountManagerDelegate.BUILD_TAG + ")");
++            localSyncPref.setSummary(LocalAccountManagerDelegate.getStatusSummary());
++            localSyncPref.setOnPreferenceClickListener(
++                    p -> {
++                        startActivity(new Intent(getContext(), LocalGoogleSignInActivity.class));
++                        return true;
++                    });
++        }
++
+         updateSearchEnginePreference();
+         updateAutofillPreferences();
+         updateAddressBarPreference();
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/SignInPreference.java b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/SignInPreference.java
+index 46131a677e..a307f2dcc4 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/SignInPreference.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/SignInPreference.java
+@@ -44,6 +44,7 @@ import org.chromium.components.browser_ui.settings.ManagedPreferencesUtils;
+ import org.chromium.components.prefs.PrefService;
+ import org.chromium.components.signin.AccountManagerFacade;
+ import org.chromium.components.signin.AccountsChangeObserver;
++import org.chromium.components.signin.LocalGoogleSignInActivity;
+ import org.chromium.components.signin.SigninFeatureMap;
+ import org.chromium.components.signin.base.AccountInfo;
+ import org.chromium.components.signin.metrics.SigninAccessPoint;
+@@ -229,38 +230,9 @@ public class SignInPreference extends Preference
+         setViewEnabledAndShowAlertIcon(/* enabled= */ true, /* alertIconVisible= */ false);
+         OnPreferenceClickListener clickListener =
+                 pref -> {
+-                    AccountPickerBottomSheetStrings bottomSheetStrings =
+-                            new AccountPickerBottomSheetStrings.Builder(
+-                                            getContext()
+-                                                    .getString(
+-                                                            R.string
+-                                                                    .signin_account_picker_bottom_sheet_title))
+-                                    .build();
+-                    BottomSheetSigninAndHistorySyncConfig config =
+-                            new BottomSheetSigninAndHistorySyncConfig.Builder(
+-                                            bottomSheetStrings,
+-                                            NoAccountSigninMode.BOTTOM_SHEET,
+-                                            WithAccountSigninMode.DEFAULT_ACCOUNT_BOTTOM_SHEET,
+-                                            HistorySyncConfig.OptInMode.OPTIONAL,
+-                                            getContext().getString(R.string.history_sync_title),
+-                                            getContext().getString(R.string.history_sync_subtitle))
+-                                    .build();
+-                    if (SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
+-                        SupplierUtils.asNonNull(mSigninCoordinatorSupplier)
+-                                .get()
+-                                .startSigninFlow(config);
+-                    } else {
+-                        @Nullable Intent intent =
+-                                SigninAndHistorySyncActivityLauncherImpl.get()
+-                                        .createBottomSheetSigninIntentOrShowError(
+-                                                getContext(),
+-                                                mProfile,
+-                                                config,
+-                                                SigninAccessPoint.SETTINGS);
+-                        if (intent != null) {
+-                            getContext().startActivity(intent);
+-                        }
+-                    }
++                    getContext()
++                            .startActivity(
++                                    new Intent(getContext(), LocalGoogleSignInActivity.class));
+                     return true;
+                 };
+         setOnPreferenceClickListener(clickListener);
+diff --git a/chrome/browser/signin/account_consistency_mode_manager.cc b/chrome/browser/signin/account_consistency_mode_manager.cc
+index 04b273a20e..7d8a5b3a79 100644
+--- a/chrome/browser/signin/account_consistency_mode_manager.cc
++++ b/chrome/browser/signin/account_consistency_mode_manager.cc
+@@ -94,7 +94,11 @@ signin::AccountConsistencyMethod ComputeAccountConsistencyMethod(
+ #endif
+ 
+ #if BUILDFLAG(ENABLE_MIRROR)
++#if BUILDFLAG(IS_ANDROID)
++  return AccountConsistencyMethod::kDisabled;
++#else
+   return AccountConsistencyMethod::kMirror;
++#endif
+ #elif BUILDFLAG(ENABLE_DICE_SUPPORT)
+   if (!profile->GetPrefs()->GetBoolean(prefs::kSigninAllowed)) {
+     VLOG(1) << "Desktop Identity Consistency disabled as sign-in to Chrome "
+diff --git a/chrome/browser/signin/chrome_signin_helper.cc b/chrome/browser/signin/chrome_signin_helper.cc
+index 368aec8b17..9a6456da05 100644
+--- a/chrome/browser/signin/chrome_signin_helper.cc
++++ b/chrome/browser/signin/chrome_signin_helper.cc
+@@ -262,9 +262,9 @@ void ProcessMirrorHeader(
+ 
+   Profile* profile =
+       Profile::FromBrowserContext(web_contents->GetBrowserContext());
+-  DCHECK(AccountConsistencyModeManager::IsMirrorEnabledForProfile(profile))
+-      << "Gaia should not send the X-Chrome-Manage-Accounts header "
+-      << "when Mirror is disabled.";
++  if (!AccountConsistencyModeManager::IsMirrorEnabledForProfile(profile)) {
++    return;
++  }
+ 
+   // Do not allow non-Google origins to open incognito windows.
+   // TODO(crbug.com/40064889): Expand this check to all Mirror headers,
+@@ -709,7 +709,8 @@ void FixAccountConsistencyRequestHeader(
+   }
+ 
+ #if BUILDFLAG(ENABLE_MIRROR)
+-  if (!is_secondary_account_addition_allowed) {
++  if (account_consistency != AccountConsistencyMethod::kDisabled &&
++      !is_secondary_account_addition_allowed) {
+     account_consistency = AccountConsistencyMethod::kMirror;
+     // Can't add new accounts.
+     profile_mode_mask |= PROFILE_MODE_ADD_ACCOUNT_DISABLED;
+diff --git a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+index 452f0286b8..2a458eba8f 100644
+--- a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
++++ b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+@@ -182,6 +182,10 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
+         @Nullable AccountInfo primaryAccountInfo = mIdentityManager.getPrimaryAccountInfo();
+         if (primaryAccountInfo == null) {
+             seedThenReloadAllAccountsFromSystem(accounts, null);
++            if (!accounts.isEmpty() && mPrefService.getBoolean(Pref.SIGNIN_ALLOWED)) {
++                mIdentityMutator.setPrimaryAccount(
++                        accounts.get(0).getId(), SigninAccessPoint.START_PAGE, () -> {});
++            }
+             return;
+         }
+         if (AccountUtils.findAccountByGaiaId(accounts, primaryAccountInfo.getGaiaId()) != null) {
+diff --git a/components/signin/public/android/BUILD.gn b/components/signin/public/android/BUILD.gn
+index 8637afc1b6..7bfd58d7e0 100644
+--- a/components/signin/public/android/BUILD.gn
++++ b/components/signin/public/android/BUILD.gn
+@@ -44,6 +44,9 @@ android_library("java") {
+     "java/src/org/chromium/components/signin/AccountsChangeObserver.java",
+     "java/src/org/chromium/components/signin/AuthException.java",
+     "java/src/org/chromium/components/signin/ConnectionRetry.java",
++    "java/src/org/chromium/components/signin/GpsOAuthClient.java",
++    "java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java",
++    "java/src/org/chromium/components/signin/LocalGoogleSignInActivity.java",
+     "java/src/org/chromium/components/signin/NullAccountManagerDelegate.java",
+     "java/src/org/chromium/components/signin/PatternMatcher.java",
+     "java/src/org/chromium/components/signin/PlatformAccount.java",
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java b/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
+index 779a09fee6..d376db7250 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
+@@ -9,7 +9,6 @@ import androidx.annotation.VisibleForTesting;
+ import org.jni_zero.CalledByNative;
+ 
+ import org.chromium.base.ResettersForTesting;
+-import org.chromium.base.ServiceLoaderUtil;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ 
+@@ -24,11 +23,7 @@ public class AccountManagerFacadeProvider {
+         private static final AccountManagerFacade INSTANCE;
+ 
+         static {
+-            AccountManagerDelegate delegate =
+-                    ServiceLoaderUtil.maybeCreate(AccountManagerDelegate.class);
+-            if (delegate == null) {
+-                delegate = new NullAccountManagerDelegate();
+-            }
++            AccountManagerDelegate delegate = new LocalAccountManagerDelegate();
+             INSTANCE = new AccountManagerFacadeImpl(delegate);
+         }
+     }
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/GpsOAuthClient.java b/components/signin/public/android/java/src/org/chromium/components/signin/GpsOAuthClient.java
+new file mode 100644
+index 0000000000..ca757dec8b
+--- /dev/null
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/GpsOAuthClient.java
+@@ -0,0 +1,332 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.components.signin;
++
++import org.chromium.base.Log;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++import java.io.BufferedReader;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.InputStreamReader;
++import java.io.OutputStream;
++import java.net.InetAddress;
++import java.net.Socket;
++import java.net.URL;
++import java.net.URLEncoder;
++import java.nio.charset.StandardCharsets;
++import java.security.SecureRandom;
++import java.util.HashMap;
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++import javax.net.ssl.HttpsURLConnection;
++import javax.net.ssl.SSLContext;
++import javax.net.ssl.SSLParameters;
++import javax.net.ssl.SSLSocket;
++import javax.net.ssl.SSLSocketFactory;
++
++/**
++ * Minimal pure-Java client for {@code https://android.clients.google.com/auth} implementing the
++ * unbound {@code gpsoauth} exchange_token and perform_oauth flows without GMS or ALPN.
++ */
++@NullMarked
++public final class GpsOAuthClient {
++    private static final String TAG = "GpsOAuthClient";
++    private static final String AUTH_URL = "https://android.clients.google.com/auth";
++    private static final String USER_AGENT = "GoogleAuth/1.4";
++    public static final String CHROME_PACKAGE = "com.android.chrome";
++    public static final String CHROME_CLIENT_SIG = "38918a453d07199354f8b19af05ec6562ced5788";
++    public static final String CHROMESYNC_SERVICE =
++            "oauth2:https://www.googleapis.com/auth/chromesync";
++    private static final String GMS_VERSION = "240913000";
++
++    private GpsOAuthClient() {}
++
++    public static final class ExchangeResult {
++        public final @Nullable String masterToken;
++        public final @Nullable String email;
++        public final @Nullable String gaiaId;
++        public final @Nullable String error;
++        public final int httpCode;
++
++        ExchangeResult(
++                @Nullable String masterToken,
++                @Nullable String email,
++                @Nullable String gaiaId,
++                @Nullable String error,
++                int httpCode) {
++            this.masterToken = masterToken;
++            this.email = email;
++            this.gaiaId = gaiaId;
++            this.error = error;
++            this.httpCode = httpCode;
++        }
++    }
++
++    public static final class OAuthResult {
++        public final @Nullable String accessToken;
++        public final long expiryEpochSecs;
++        public final long expiresInSecs;
++        public final @Nullable String error;
++        public final int httpCode;
++
++        OAuthResult(
++                @Nullable String accessToken,
++                long expiryEpochSecs,
++                long expiresInSecs,
++                @Nullable String error,
++                int httpCode) {
++            this.accessToken = accessToken;
++            this.expiryEpochSecs = expiryEpochSecs;
++            this.expiresInSecs = expiresInSecs;
++            this.error = error;
++            this.httpCode = httpCode;
++        }
++    }
++
++    /**
++     * SSLSocketFactory that disables ALPN negotiation. Google's {@code /auth} endpoint returns HTTP
++     * 403 BadAuthentication when ALPN headers are offered.
++     */
++    private static final class NoAlpnSslSocketFactory extends SSLSocketFactory {
++        private final SSLSocketFactory mDelegate;
++
++        NoAlpnSslSocketFactory(SSLSocketFactory delegate) {
++            mDelegate = delegate;
++        }
++
++        private static Socket configure(Socket s) {
++            if (s instanceof SSLSocket) {
++                SSLSocket ssl = (SSLSocket) s;
++                SSLParameters params = ssl.getSSLParameters();
++                params.setApplicationProtocols(new String[0]);
++                ssl.setSSLParameters(params);
++            }
++            return s;
++        }
++
++        @Override
++        public String[] getDefaultCipherSuites() {
++            return mDelegate.getDefaultCipherSuites();
++        }
++
++        @Override
++        public String[] getSupportedCipherSuites() {
++            return mDelegate.getSupportedCipherSuites();
++        }
++
++        @Override
++        public Socket createSocket(Socket s, String host, int port, boolean autoClose)
++                throws IOException {
++            return configure(mDelegate.createSocket(s, host, port, autoClose));
++        }
++
++        @Override
++        public Socket createSocket(String host, int port) throws IOException {
++            return configure(mDelegate.createSocket(host, port));
++        }
++
++        @Override
++        public Socket createSocket(String host, int port, InetAddress localHost, int localPort)
++                throws IOException {
++            return configure(mDelegate.createSocket(host, port, localHost, localPort));
++        }
++
++        @Override
++        public Socket createSocket(InetAddress host, int port) throws IOException {
++            return configure(mDelegate.createSocket(host, port));
++        }
++
++        @Override
++        public Socket createSocket(
++                InetAddress address, int port, InetAddress localAddress, int localPort)
++                throws IOException {
++            return configure(mDelegate.createSocket(address, port, localAddress, localPort));
++        }
++    }
++
++    public static String generateRandomAndroidIdHex() {
++        SecureRandom rng = new SecureRandom();
++        byte[] bytes = new byte[8];
++        rng.nextBytes(bytes);
++        StringBuilder sb = new StringBuilder(16);
++        for (byte b : bytes) {
++            sb.append(String.format("%02x", b & 0xff));
++        }
++        return sb.toString();
++    }
++
++    public static ExchangeResult exchangeToken(
++            @Nullable String emailHint, String oauthToken, String androidIdHex) throws IOException {
++        Map<String, String> form = new LinkedHashMap<>();
++        form.put("accountType", "HOSTED_OR_GOOGLE");
++        if (emailHint != null && !emailHint.trim().isEmpty()) {
++            form.put("Email", emailHint.trim());
++        }
++        form.put("has_permission", "1");
++        form.put("add_account", "1");
++        form.put("ACCESS_TOKEN", "1");
++        form.put("Token", oauthToken.trim());
++        form.put("service", "ac2dm");
++        form.put("source", "android");
++        form.put("androidId", androidIdHex);
++        form.put("device_country", "us");
++        form.put("operatorCountry", "us");
++        form.put("lang", "en");
++        form.put("sdk_version", "17");
++        form.put("google_play_services_version", GMS_VERSION);
++        form.put("client_sig", CHROME_CLIENT_SIG);
++        form.put("callerSig", CHROME_CLIENT_SIG);
++        form.put("droidguard_results", "dummy123");
++
++        Response resp = postForm(form);
++        String master = resp.fields.get("Token");
++        String email = resp.fields.get("Email");
++        if ((email == null || email.isEmpty()) && emailHint != null && !emailHint.trim().isEmpty()) {
++            email = emailHint.trim();
++        }
++        String gaiaId = resp.fields.get("accountId");
++        String err = resp.fields.get("Error");
++        Log.w(
++                TAG,
++                "exchangeToken http=%d hasToken=%b hasEmail=%b hasGaia=%b err=%s",
++                resp.httpCode,
++                master != null && !master.isEmpty(),
++                email != null && !email.isEmpty(),
++                gaiaId != null && !gaiaId.isEmpty(),
++                err != null ? err : "none");
++        return new ExchangeResult(master, email, gaiaId, err, resp.httpCode);
++    }
++
++    public static OAuthResult performOAuth(
++            String email, String masterToken, String androidIdHex, String service)
++            throws IOException {
++        Map<String, String> form = new LinkedHashMap<>();
++        form.put("accountType", "HOSTED_OR_GOOGLE");
++        form.put("Email", email);
++        form.put("has_permission", "1");
++        form.put("EncryptedPasswd", masterToken);
++        form.put("service", service);
++        form.put("source", "android");
++        form.put("androidId", androidIdHex);
++        form.put("app", CHROME_PACKAGE);
++        form.put("client_sig", CHROME_CLIENT_SIG);
++        form.put("device_country", "us");
++        form.put("operatorCountry", "us");
++        form.put("lang", "en");
++        form.put("sdk_version", "17");
++        form.put("google_play_services_version", GMS_VERSION);
++
++        Response resp = postForm(form);
++        String auth = resp.fields.get("Auth");
++        String err = resp.fields.get("Error");
++        long nowSecs = System.currentTimeMillis() / 1000L;
++        long expiresIn = 3500L;
++        long expirySecs = nowSecs + expiresIn;
++
++        String rawDur = resp.fields.get("ExpiresInDurationSec");
++        if (rawDur != null) {
++            try {
++                long d = Long.parseLong(rawDur.trim());
++                if (d > 0) {
++                    expiresIn = d;
++                    expirySecs = nowSecs + d;
++                }
++            } catch (NumberFormatException ignored) {
++            }
++        }
++        String rawExp = resp.fields.get("Expiry");
++        if (rawExp != null) {
++            try {
++                long e = Long.parseLong(rawExp.trim());
++                if (e > nowSecs) {
++                    expirySecs = e;
++                    expiresIn = e - nowSecs;
++                }
++            } catch (NumberFormatException ignored) {
++            }
++        }
++
++        Log.w(
++                TAG,
++                "performOAuth http=%d service=%s len=%d ttl=%ds err=%s",
++                resp.httpCode,
++                service,
++                auth != null ? auth.length() : 0,
++                auth != null ? expiresIn : 0,
++                err != null ? err : "none");
++        return new OAuthResult(auth, expirySecs, expiresIn, err, resp.httpCode);
++    }
++
++    private static final class Response {
++        final int httpCode;
++        final Map<String, String> fields;
++
++        Response(int httpCode, Map<String, String> fields) {
++            this.httpCode = httpCode;
++            this.fields = fields;
++        }
++    }
++
++    private static Response postForm(Map<String, String> form) throws IOException {
++        StringBuilder bodyBuilder = new StringBuilder();
++        boolean first = true;
++        for (Map.Entry<String, String> entry : form.entrySet()) {
++            if (!first) {
++                bodyBuilder.append('&');
++            }
++            first = false;
++            bodyBuilder.append(URLEncoder.encode(entry.getKey(), "UTF-8"));
++            bodyBuilder.append('=');
++            bodyBuilder.append(URLEncoder.encode(entry.getValue(), "UTF-8"));
++        }
++        byte[] payload = bodyBuilder.toString().getBytes(StandardCharsets.UTF_8);
++
++        HttpsURLConnection conn = (HttpsURLConnection) new URL(AUTH_URL).openConnection();
++        try {
++            SSLContext sslContext = SSLContext.getInstance("TLS");
++            sslContext.init(null, null, null);
++            conn.setSSLSocketFactory(new NoAlpnSslSocketFactory(sslContext.getSocketFactory()));
++        } catch (Exception e) {
++            throw new IOException("Failed to initialize No-ALPN SSLContext", e);
++        }
++
++        conn.setRequestMethod("POST");
++        conn.setConnectTimeout(15000);
++        conn.setReadTimeout(15000);
++        conn.setDoOutput(true);
++        conn.setUseCaches(false);
++        conn.setRequestProperty("User-Agent", USER_AGENT);
++        conn.setRequestProperty("Accept-Encoding", "identity");
++        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
++        conn.setFixedLengthStreamingMode(payload.length);
++
++        try {
++            try (OutputStream out = conn.getOutputStream()) {
++                out.write(payload);
++            }
++            int code = conn.getResponseCode();
++            InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
++            Map<String, String> fields = new HashMap<>();
++            if (stream != null) {
++                try (BufferedReader reader =
++                        new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
++                    String line;
++                    while ((line = reader.readLine()) != null) {
++                        int eq = line.indexOf('=');
++                        if (eq > 0) {
++                            fields.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
++                        }
++                    }
++                }
++            }
++            return new Response(code, fields);
++        } finally {
++            conn.disconnect();
++        }
++    }
++}
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
+new file mode 100644
+index 0000000000..64142058f1
+--- /dev/null
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
+@@ -0,0 +1,672 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.components.signin;
++
++import android.accounts.Account;
++import android.app.Activity;
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.os.Build;
++import android.os.Bundle;
++
++import org.json.JSONObject;
++
++import org.chromium.base.Callback;
++import org.chromium.base.ContextUtils;
++import org.chromium.base.Log;
++import org.chromium.base.StrictModeContext;
++import org.chromium.base.ThreadUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.google_apis.gaia.GaiaId;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.Collections;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Objects;
++import java.util.concurrent.ConcurrentHashMap;
++
++/**
++ * Local GMS-free {@link AccountManagerDelegate} supporting self-refreshing OAuth2 tokens via
++ * {@code files/sync-master.json} ({@link GpsOAuthClient}) with backwards-compatible fallback to
++ * {@code files/sync-token.json}.
++ */
++@NullMarked
++public class LocalAccountManagerDelegate implements AccountManagerDelegate {
++    public static final String BUILD_TAG = "v1.0-beta.1";
++    public static final String ACTION_LOCAL_ACCOUNT_CHANGED =
++            "org.chromium.components.signin.ACTION_LOCAL_ACCOUNT_CHANGED";
++    private static final String TAG = "LocalAcctDelegate";
++    private static final String MASTER_FILENAME = "sync-master.json";
++    private static final String CACHE_FILENAME = "sync-token-cache.json";
++    private static final String LEGACY_TOKEN_FILENAME = "sync-token.json";
++    private static final String SYNC_SCOPE_SUBSTRING = "chromesync";
++    private static final long REFRESH_MARGIN_SECS = 300L;
++    private static final long DEFAULT_EXPIRY_OFFSET_SECS = 3000L;
++
++    private static volatile @Nullable AccountsChangeObserver sObserver;
++    private static volatile boolean sReceiverRegistered;
++    private static final ConcurrentHashMap<String, AccessTokenData> sTokenCache =
++            new ConcurrentHashMap<>();
++    private static final Object sRefreshLock = new Object();
++
++    private static final class LocalPlatformAccount implements PlatformAccount {
++        private final String mEmail;
++        private final GaiaId mGaiaId;
++
++        LocalPlatformAccount(String email, GaiaId gaiaId) {
++            mEmail = email;
++            mGaiaId = gaiaId;
++        }
++
++        @Override
++        public GaiaId getId() {
++            return mGaiaId;
++        }
++
++        @Override
++        public String getEmail() {
++            return mEmail;
++        }
++
++        @Override
++        public int fetchCapability(String capability) {
++            return CapabilityResponse.NO;
++        }
++
++        @Override
++        public int hashCode() {
++            return Objects.hash(mEmail, mGaiaId);
++        }
++
++        @Override
++        public boolean equals(@Nullable Object obj) {
++            if (!(obj instanceof LocalPlatformAccount)) {
++                return false;
++            }
++            LocalPlatformAccount other = (LocalPlatformAccount) obj;
++            return mEmail.equals(other.mEmail) && mGaiaId.equals(other.mGaiaId);
++        }
++    }
++
++    private static final class AccountConfig {
++        final String email;
++        final String gaiaId;
++        final @Nullable String androidId;
++        final @Nullable String masterToken;
++        final @Nullable String staticToken;
++        final long staticExpirySecs;
++
++        AccountConfig(
++                String email,
++                String gaiaId,
++                @Nullable String androidId,
++                @Nullable String masterToken,
++                @Nullable String staticToken,
++                long staticExpirySecs) {
++            this.email = email;
++            this.gaiaId = gaiaId;
++            this.androidId = androidId;
++            this.masterToken = masterToken;
++            this.staticToken = staticToken;
++            this.staticExpirySecs = staticExpirySecs;
++        }
++
++        boolean hasMaster() {
++            return masterToken != null
++                    && !masterToken.isEmpty()
++                    && androidId != null
++                    && !androidId.isEmpty();
++        }
++    }
++
++    private static Context resolveContext(@Nullable Context ctx) {
++        return ctx != null ? ctx.getApplicationContext() : ContextUtils.getApplicationContext();
++    }
++
++    private static File appFile(@Nullable Context ctx, String name) {
++        return new File(resolveContext(ctx).getFilesDir(), name);
++    }
++
++    private static @Nullable JSONObject readJsonFile(@Nullable Context ctx, String filename) {
++        try (StrictModeContext ignored = StrictModeContext.allowDiskReads()) {
++            File file = appFile(ctx, filename);
++            if (!file.isFile()) {
++                return null;
++            }
++            ByteArrayOutputStream out = new ByteArrayOutputStream();
++            byte[] buf = new byte[4096];
++            try (FileInputStream in = new FileInputStream(file)) {
++                int read;
++                while ((read = in.read(buf)) != -1) {
++                    out.write(buf, 0, read);
++                    if (out.size() > 64 * 1024) {
++                        break;
++                    }
++                }
++            }
++            return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
++        } catch (Exception e) {
++            Log.w(TAG, "[%s] Failed reading %s", BUILD_TAG, filename, e);
++            return null;
++        }
++    }
++
++    private static void writeJsonFile(@Nullable Context ctx, String filename, JSONObject obj) {
++        try (StrictModeContext ignored = StrictModeContext.allowDiskWrites()) {
++            File target = appFile(ctx, filename);
++            File parent = target.getParentFile();
++            if (parent != null && !parent.exists()) {
++                parent.mkdirs();
++            }
++            File tmp = new File(parent, filename + ".tmp");
++            byte[] bytes = obj.toString(2).getBytes(StandardCharsets.UTF_8);
++            try (FileOutputStream out = new FileOutputStream(tmp)) {
++                out.write(bytes);
++                out.getFD().sync();
++            }
++            tmp.setReadable(false, false);
++            tmp.setReadable(true, true);
++            tmp.setWritable(false, false);
++            tmp.setWritable(true, true);
++            if (!tmp.renameTo(target)) {
++                try (FileOutputStream out = new FileOutputStream(target)) {
++                    out.write(bytes);
++                }
++                tmp.delete();
++            }
++            target.setReadable(false, false);
++            target.setReadable(true, true);
++            target.setWritable(false, false);
++            target.setWritable(true, true);
++        } catch (Exception e) {
++            Log.w(TAG, "[%s] Failed writing %s", BUILD_TAG, filename, e);
++        }
++    }
++
++    private static void deleteFileQuietly(@Nullable Context ctx, String filename) {
++        try (StrictModeContext ignored = StrictModeContext.allowDiskWrites()) {
++            File f = appFile(ctx, filename);
++            if (f.exists()) {
++                f.delete();
++            }
++        } catch (Exception ignored) {
++        }
++    }
++
++    private static @Nullable AccountConfig readConfig(@Nullable Context ctx) {
++        JSONObject master = readJsonFile(ctx, MASTER_FILENAME);
++        if (master != null) {
++            String email = master.optString("email", "").trim();
++            String gaiaId = master.optString("gaia_id", "").trim();
++            if (gaiaId.isEmpty()) {
++                gaiaId = master.optString("gaia", "").trim();
++            }
++            String androidId = master.optString("android_id", "").trim();
++            String masterToken = master.optString("master_token", "").trim();
++            if (!email.isEmpty() && !gaiaId.isEmpty() && !masterToken.isEmpty()) {
++                if (androidId.isEmpty()) {
++                    androidId = GpsOAuthClient.generateRandomAndroidIdHex();
++                }
++                return new AccountConfig(email, gaiaId, androidId, masterToken, null, 0L);
++            }
++        }
++
++        JSONObject legacy = readJsonFile(ctx, LEGACY_TOKEN_FILENAME);
++        if (legacy != null) {
++            String email = legacy.optString("email", "").trim();
++            String gaiaId = legacy.optString("gaia_id", "").trim();
++            if (gaiaId.isEmpty()) {
++                gaiaId = legacy.optString("gaia", "").trim();
++            }
++            if (email.isEmpty() || gaiaId.isEmpty()) {
++                return null;
++            }
++            String rawToken = legacy.optString("token", "").trim();
++            if (rawToken.isEmpty()) {
++                rawToken = legacy.optString("access_token", "").trim();
++            }
++            long nowSecs = System.currentTimeMillis() / 1000L;
++            long expirySecs = nowSecs + DEFAULT_EXPIRY_OFFSET_SECS;
++            for (String key : new String[] {"expiry_epoch_seconds", "expiry", "exp"}) {
++                if (legacy.has(key) && !legacy.isNull(key)) {
++                    double v = legacy.optDouble(key, Double.NaN);
++                    if (!Double.isNaN(v) && v > 0) {
++                        expirySecs = (long) (v > 1e12 ? (v / 1000.0) : v);
++                        break;
++                    }
++                }
++            }
++            if (legacy.has("expires_in") && !legacy.isNull("expires_in")) {
++                long rel = legacy.optLong("expires_in", -1L);
++                if (rel > 0) {
++                    expirySecs = nowSecs + rel;
++                }
++            }
++            return new AccountConfig(
++                    email,
++                    gaiaId,
++                    null,
++                    null,
++                    rawToken.isEmpty() ? null : rawToken,
++                    expirySecs);
++        }
++
++        return null;
++    }
++
++    public static boolean isSignedIn() {
++        return isSignedIn(null);
++    }
++
++    public static boolean isSignedIn(@Nullable Context ctx) {
++        return readConfig(ctx) != null;
++    }
++
++    public static String getStatusSummary() {
++        return getStatusSummary(null);
++    }
++
++    public static String getStatusSummary(@Nullable Context ctx) {
++        AccountConfig cfg = readConfig(ctx);
++        if (cfg == null) {
++            return "Not signed in — tap to sign in with Google (" + BUILD_TAG + ")";
++        }
++        if (cfg.hasMaster()) {
++            return "Signed in: " + cfg.email + " (auto-refresh · " + BUILD_TAG + ")";
++        }
++        return "Signed in: " + cfg.email + " (static token · " + BUILD_TAG + ")";
++    }
++
++    private static void broadcastAccountChanged(Context ctx) {
++        try {
++            Context app = ctx.getApplicationContext();
++            Intent intent = new Intent(ACTION_LOCAL_ACCOUNT_CHANGED);
++            intent.setPackage(app.getPackageName());
++            app.sendBroadcast(intent);
++        } catch (Exception e) {
++            Log.w(TAG, "[%s] Broadcast failed", BUILD_TAG, e);
++        }
++    }
++
++    public static void saveMasterAccount(
++            Context ctx,
++            String email,
++            String gaiaId,
++            String androidId,
++            String masterToken,
++            @Nullable String initialSyncToken,
++            long initialExpirySecs) {
++        synchronized (sRefreshLock) {
++            sTokenCache.clear();
++            deleteFileQuietly(ctx, CACHE_FILENAME);
++            deleteFileQuietly(ctx, LEGACY_TOKEN_FILENAME);
++            try {
++                JSONObject obj = new JSONObject();
++                obj.put("email", email);
++                obj.put("gaia_id", gaiaId);
++                obj.put("android_id", androidId);
++                obj.put("master_token", masterToken);
++                obj.put("app", GpsOAuthClient.CHROME_PACKAGE);
++                obj.put("client_sig", GpsOAuthClient.CHROME_CLIENT_SIG);
++                obj.put("service", GpsOAuthClient.CHROMESYNC_SERVICE);
++                writeJsonFile(ctx, MASTER_FILENAME, obj);
++
++                if (initialSyncToken != null && !initialSyncToken.isEmpty()) {
++                    String cacheKey = cacheKey(email, GpsOAuthClient.CHROMESYNC_SERVICE);
++                    sTokenCache.put(
++                            cacheKey, new AccessTokenData(initialSyncToken, initialExpirySecs));
++                    writeSyncDiskCache(ctx, email, initialSyncToken, initialExpirySecs);
++                }
++            } catch (Exception e) {
++                Log.w(TAG, "[%s] Failed saving master account", BUILD_TAG, e);
++            }
++        }
++        broadcastAccountChanged(ctx);
++    }
++
++    public static void signOutLocalAccount(Context ctx) {
++        synchronized (sRefreshLock) {
++            sTokenCache.clear();
++            deleteFileQuietly(ctx, MASTER_FILENAME);
++            deleteFileQuietly(ctx, CACHE_FILENAME);
++            deleteFileQuietly(ctx, LEGACY_TOKEN_FILENAME);
++        }
++        broadcastAccountChanged(ctx);
++    }
++
++    public static String forceRefreshSyncTokenNow(Context ctx) {
++        AccountConfig cfg = readConfig(ctx);
++        if (cfg == null || !cfg.hasMaster()) {
++            return "No self-refresh master token saved";
++        }
++        synchronized (sRefreshLock) {
++            sTokenCache.clear();
++            deleteFileQuietly(ctx, CACHE_FILENAME);
++        }
++        try {
++            AccessTokenData data =
++                    getAccessTokenForEmail(ctx, cfg.email, GpsOAuthClient.CHROMESYNC_SERVICE);
++            long ttl =
++                    Math.max(
++                            0L, data.getExpirationTimeSecs() - (System.currentTimeMillis() / 1000L));
++            broadcastAccountChanged(ctx);
++            return "Refreshed OK (len=" + data.getToken().length() + ", ttl=" + ttl + "s)";
++        } catch (Exception e) {
++            return "Refresh failed: " + e.getMessage();
++        }
++    }
++
++    private static void notifyAccountsChangedLocal() {
++        synchronized (sRefreshLock) {
++            sTokenCache.clear();
++        }
++        ThreadUtils.postOnUiThread(
++                () -> {
++                    AccountsChangeObserver obs = sObserver;
++                    if (obs != null) {
++                        obs.onAccountsChanged();
++                    }
++                });
++    }
++
++    private static void ensureReceiverRegistered() {
++        if (sReceiverRegistered) {
++            return;
++        }
++        synchronized (sRefreshLock) {
++            if (sReceiverRegistered) {
++                return;
++            }
++            try {
++                Context app = ContextUtils.getApplicationContext();
++                BroadcastReceiver receiver =
++                        new BroadcastReceiver() {
++                            @Override
++                            public void onReceive(Context context, Intent intent) {
++                                Log.w(
++                                        TAG,
++                                        "[%s] Received LOCAL_ACCOUNT_CHANGED broadcast; reloading accounts",
++                                        BUILD_TAG);
++                                notifyAccountsChangedLocal();
++                            }
++                        };
++                IntentFilter filter = new IntentFilter(ACTION_LOCAL_ACCOUNT_CHANGED);
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                    app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
++                } else {
++                    app.registerReceiver(receiver, filter);
++                }
++                sReceiverRegistered = true;
++            } catch (Exception e) {
++                Log.w(TAG, "[%s] Failed registering account change receiver", BUILD_TAG, e);
++            }
++        }
++    }
++
++    private static String normalizeService(String rawScope) {
++        String trimmed = rawScope.trim();
++        if (trimmed.startsWith("oauth2:")) {
++            return trimmed;
++        }
++        return "oauth2:" + trimmed;
++    }
++
++    private static boolean isAllowedScope(String service) {
++        return service.contains(SYNC_SCOPE_SUBSTRING)
++                || service.contains("userinfo.email")
++                || service.contains("userinfo.profile");
++    }
++
++    private static String cacheKey(String email, String service) {
++        return email.toLowerCase(Locale.ROOT) + "|" + service;
++    }
++
++    private static void writeSyncDiskCache(
++            @Nullable Context ctx, String email, String token, long expirySecs) {
++        try {
++            JSONObject obj = new JSONObject();
++            obj.put("email", email);
++            obj.put("token", token);
++            obj.put("expiry_epoch_seconds", expirySecs);
++            writeJsonFile(ctx, CACHE_FILENAME, obj);
++        } catch (Exception ignored) {
++        }
++    }
++
++    private static @Nullable AccessTokenData readSyncDiskCache(
++            @Nullable Context ctx, String email, long nowSecs) {
++        JSONObject obj = readJsonFile(ctx, CACHE_FILENAME);
++        if (obj == null) {
++            return null;
++        }
++        String cachedEmail = obj.optString("email", "").trim();
++        String tok = obj.optString("token", "").trim();
++        long exp = obj.optLong("expiry_epoch_seconds", 0L);
++        if (cachedEmail.equalsIgnoreCase(email)
++                && !tok.isEmpty()
++                && exp > nowSecs + REFRESH_MARGIN_SECS) {
++            return new AccessTokenData(tok, exp);
++        }
++        return null;
++    }
++
++    private static AccessTokenData getAccessTokenForEmail(
++            @Nullable Context ctx, String email, @Nullable String authTokenScope)
++            throws AuthException {
++        AccountConfig cfg = readConfig(ctx);
++        if (cfg == null || !cfg.email.equalsIgnoreCase(email)) {
++            throw new AuthException(
++                    /* isTransient= */ false,
++                    "Unknown local account",
++                    new Exception("Unknown local account"));
++        }
++        if (authTokenScope == null || authTokenScope.trim().isEmpty()) {
++            throw new AuthException(
++                    /* isTransient= */ true, "Empty scope", new Exception("Empty scope"));
++        }
++        String service = normalizeService(authTokenScope);
++        if (!isAllowedScope(service)) {
++            throw new AuthException(
++                    /* isTransient= */ true,
++                    "Scope unavailable without GMS",
++                    new Exception("Unsupported local scope"));
++        }
++
++        if (cfg.hasMaster()) {
++            String key = cacheKey(cfg.email, service);
++            long nowSecs = System.currentTimeMillis() / 1000L;
++            AccessTokenData cached = sTokenCache.get(key);
++            if (cached != null && cached.getExpirationTimeSecs() > nowSecs + REFRESH_MARGIN_SECS) {
++                return cached;
++            }
++
++            synchronized (sRefreshLock) {
++                nowSecs = System.currentTimeMillis() / 1000L;
++                cached = sTokenCache.get(key);
++                if (cached != null
++                        && cached.getExpirationTimeSecs() > nowSecs + REFRESH_MARGIN_SECS) {
++                    return cached;
++                }
++                if (service.contains(SYNC_SCOPE_SUBSTRING)) {
++                    AccessTokenData diskCached = readSyncDiskCache(ctx, cfg.email, nowSecs);
++                    if (diskCached != null) {
++                        sTokenCache.put(key, diskCached);
++                        Log.w(
++                                TAG,
++                                "[%s] Loaded cached chromesync token from disk (len=%d, ttl=%ds)",
++                                BUILD_TAG,
++                                diskCached.getToken().length(),
++                                diskCached.getExpirationTimeSecs() - nowSecs);
++                        return diskCached;
++                    }
++                }
++                try {
++                    GpsOAuthClient.OAuthResult res =
++                            GpsOAuthClient.performOAuth(
++                                    cfg.email,
++                                    Objects.requireNonNull(cfg.masterToken),
++                                    Objects.requireNonNull(cfg.androidId),
++                                    service);
++                    if (res.accessToken == null || res.accessToken.isEmpty()) {
++                        boolean isTransient = res.httpCode >= 500 || res.httpCode == 429;
++                        throw new AuthException(
++                                isTransient,
++                                "gpsoauth failed: http=" + res.httpCode + " err=" + res.error,
++                                new Exception("gpsoauth error: " + res.error));
++                    }
++                    AccessTokenData fresh =
++                            new AccessTokenData(res.accessToken, res.expiryEpochSecs);
++                    sTokenCache.put(key, fresh);
++                    if (service.contains(SYNC_SCOPE_SUBSTRING)) {
++                        writeSyncDiskCache(ctx, cfg.email, res.accessToken, res.expiryEpochSecs);
++                    }
++                    Log.w(
++                            TAG,
++                            "[%s] Minted fresh token via /auth (scope=%s, len=%d, ttl=%ds)",
++                            BUILD_TAG,
++                            service,
++                            res.accessToken.length(),
++                            res.expiresInSecs);
++                    return fresh;
++                } catch (AuthException ae) {
++                    throw ae;
++                } catch (Exception e) {
++                    Log.w(TAG, "[%s] Network error refreshing token", BUILD_TAG, e);
++                    throw new AuthException(/* isTransient= */ true, "Network error", e);
++                }
++            }
++        }
++
++        if (!service.contains(SYNC_SCOPE_SUBSTRING)) {
++            throw new AuthException(
++                    /* isTransient= */ true,
++                    "Scope unavailable without master token",
++                    new Exception("Unsupported static scope"));
++        }
++        if (cfg.staticToken == null || cfg.staticToken.isEmpty()) {
++            throw new AuthException(
++                    /* isTransient= */ true,
++                    "sync-token.json unavailable",
++                    new Exception("sync-token.json unavailable"));
++        }
++        return new AccessTokenData(cfg.staticToken, cfg.staticExpirySecs);
++    }
++
++    private static void evictToken(@Nullable String authToken) {
++        synchronized (sRefreshLock) {
++            if (authToken == null || authToken.isEmpty()) {
++                sTokenCache.clear();
++            } else {
++                for (Map.Entry<String, AccessTokenData> e : sTokenCache.entrySet()) {
++                    if (authToken.equals(e.getValue().getToken())) {
++                        sTokenCache.remove(e.getKey());
++                    }
++                }
++            }
++            deleteFileQuietly(null, CACHE_FILENAME);
++            Log.w(TAG, "[%s] Invalidated cached access token; next fetch will mint fresh", BUILD_TAG);
++        }
++    }
++
++    @Override
++    public void attachAccountsChangeObserver(AccountsChangeObserver observer) {
++        sObserver = observer;
++        ensureReceiverRegistered();
++    }
++
++    @Override
++    public Account[] getAccountsSynchronous() throws AccountManagerDelegateException {
++        AccountConfig cfg = readConfig(null);
++        if (cfg == null) {
++            return new Account[0];
++        }
++        return new Account[] {AccountUtils.createAccountFromEmail(cfg.email)};
++    }
++
++    @Override
++    public List<PlatformAccount> getPlatformAccountsSynchronous()
++            throws AccountManagerDelegateException {
++        AccountConfig cfg = readConfig(null);
++        if (cfg == null) {
++            return Collections.emptyList();
++        }
++        return Collections.singletonList(
++                new LocalPlatformAccount(cfg.email, new GaiaId(cfg.gaiaId)));
++    }
++
++    @Override
++    public AccessTokenData getAccessToken(Account account, String authTokenScope)
++            throws AuthException {
++        return getAccessTokenForEmail(null, account.name, authTokenScope);
++    }
++
++    @Override
++    public AccessTokenData getAccessTokenForPlatformAccount(
++            PlatformAccount platformAccount, String authTokenScopes) throws AuthException {
++        return getAccessTokenForEmail(null, platformAccount.getEmail(), authTokenScopes);
++    }
++
++    @Override
++    public void invalidateAccessToken(String authToken) throws AuthException {
++        evictToken(authToken);
++    }
++
++    @Override
++    public void invalidateAccessTokenForPlatformAccount(String authToken) throws AuthException {
++        evictToken(authToken);
++    }
++
++    @Override
++    public @CapabilityResponse int hasCapability(@Nullable Account account, String capability) {
++        return CapabilityResponse.NO;
++    }
++
++    @Override
++    public @CapabilityResponse int fetchCapability(PlatformAccount account, String capability) {
++        return CapabilityResponse.NO;
++    }
++
++    @Override
++    public void createAddAccountIntent(
++            @Nullable String prefilledEmail, Callback<@Nullable Intent> callback) {
++        Intent intent =
++                new Intent(ContextUtils.getApplicationContext(), LocalGoogleSignInActivity.class);
++        callback.onResult(intent);
++    }
++
++    @Override
++    public void updateCredentials(
++            Account account, Activity activity, @Nullable Callback<Boolean> callback) {
++        Intent intent = new Intent(activity, LocalGoogleSignInActivity.class);
++        activity.startActivity(intent);
++        if (callback != null) {
++            callback.onResult(true);
++        }
++    }
++
++    @Override
++    public @Nullable GaiaId getAccountGaiaId(String accountEmail) {
++        AccountConfig cfg = readConfig(null);
++        if (cfg != null && cfg.email.equalsIgnoreCase(accountEmail)) {
++            return new GaiaId(cfg.gaiaId);
++        }
++        return null;
++    }
++
++    @Override
++    public void confirmCredentials(
++            Account account, @Nullable Activity activity, Callback<@Nullable Bundle> callback) {
++        callback.onResult(null);
++    }
++}
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/LocalGoogleSignInActivity.java b/components/signin/public/android/java/src/org/chromium/components/signin/LocalGoogleSignInActivity.java
+new file mode 100644
+index 0000000000..6e07478aaf
+--- /dev/null
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/LocalGoogleSignInActivity.java
+@@ -0,0 +1,386 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.components.signin;
++
++import android.annotation.SuppressLint;
++import android.app.Activity;
++import android.graphics.Color;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.ViewGroup;
++import android.webkit.CookieManager;
++import android.webkit.WebResourceRequest;
++import android.webkit.WebResourceResponse;
++import android.webkit.WebSettings;
++import android.webkit.WebView;
++import android.webkit.WebViewClient;
++import android.widget.Button;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import org.chromium.base.Log;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++import java.util.concurrent.atomic.AtomicBoolean;
++
++/**
++ * Self-contained GMS-free Google Sync sign-in activity running in its own {@code :local_signin}
++ * process so Android System WebView never collides with Chromium's {@code libchrome.so}.
++ */
++@NullMarked
++public class LocalGoogleSignInActivity extends Activity {
++    private static final String TAG = "LocalGoogleSignIn";
++    private static final String EMBEDDED_SETUP_URL = "https://accounts.google.com/EmbeddedSetup";
++    private static boolean sWebViewSuffixSet;
++
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private final AtomicBoolean mExchanging = new AtomicBoolean(false);
++    private volatile @Nullable String mCapturedEmail;
++    private @Nullable TextView mStatusView;
++    private @Nullable WebView mWebView;
++    private boolean mDestroyed;
++
++    private final Runnable mCookiePoller =
++            new Runnable() {
++                @Override
++                public void run() {
++                    if (mDestroyed || mExchanging.get()) {
++                        return;
++                    }
++                    captureEmailFromDom();
++                    checkForOAuthTokenCookie();
++                    if (!mDestroyed && !mExchanging.get()) {
++                        mHandler.postDelayed(this, 1000L);
++                    }
++                }
++            };
++
++    @SuppressLint({"SetJavaScriptEnabled", "SetTextI18n"})
++    @Override
++    protected void onCreate(@Nullable Bundle savedInstanceState) {
++        super.onCreate(savedInstanceState);
++
++        if (!sWebViewSuffixSet) {
++            try {
++                WebView.setDataDirectorySuffix("local_signin");
++                sWebViewSuffixSet = true;
++            } catch (Throwable ignored) {
++                sWebViewSuffixSet = true;
++            }
++        }
++
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL);
++        root.setBackgroundColor(Color.parseColor("#121212"));
++        root.setFitsSystemWindows(true);
++
++        LinearLayout header = new LinearLayout(this);
++        header.setOrientation(LinearLayout.VERTICAL);
++        header.setBackgroundColor(Color.parseColor("#1E1E24"));
++        int pad = dp(12);
++        header.setPadding(pad, pad, pad, pad);
++
++        LinearLayout topRow = new LinearLayout(this);
++        topRow.setOrientation(LinearLayout.HORIZONTAL);
++        topRow.setGravity(Gravity.CENTER_VERTICAL);
++
++        TextView title = new TextView(this);
++        title.setText("Google Sync (" + LocalAccountManagerDelegate.BUILD_TAG + ")");
++        title.setTextColor(Color.WHITE);
++        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        LinearLayout.LayoutParams titleLp =
++                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
++        topRow.addView(title, titleLp);
++
++        Button closeBtn = new Button(this);
++        closeBtn.setText("Close");
++        closeBtn.setAllCaps(false);
++        closeBtn.setOnClickListener(v -> finish());
++        topRow.addView(closeBtn);
++        header.addView(topRow);
++
++        mStatusView = new TextView(this);
++        mStatusView.setTextColor(Color.parseColor("#B0BEC5"));
++        mStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++        mStatusView.setPadding(0, dp(4), 0, dp(6));
++        mStatusView.setText(LocalAccountManagerDelegate.getStatusSummary(this));
++        header.addView(mStatusView);
++
++        if (LocalAccountManagerDelegate.isSignedIn(this)) {
++            LinearLayout actionRow = new LinearLayout(this);
++            actionRow.setOrientation(LinearLayout.HORIZONTAL);
++
++            Button refreshBtn = new Button(this);
++            refreshBtn.setText("Test Refresh Now");
++            refreshBtn.setAllCaps(false);
++            refreshBtn.setOnClickListener(
++                    v -> {
++                        setStatus("Refreshing chromesync token via /auth...");
++                        new Thread(
++                                        () -> {
++                                            String result =
++                                                    LocalAccountManagerDelegate
++                                                            .forceRefreshSyncTokenNow(this);
++                                            runOnUiThread(
++                                                    () -> {
++                                                        setStatus(result);
++                                                        Toast.makeText(
++                                                                        this,
++                                                                        result,
++                                                                        Toast.LENGTH_LONG)
++                                                                .show();
++                                                    });
++                                        },
++                                        "GpsOAuthTestRefresh")
++                                .start();
++                    });
++            actionRow.addView(refreshBtn);
++
++            Button signOutBtn = new Button(this);
++            signOutBtn.setText("Sign Out");
++            signOutBtn.setAllCaps(false);
++            signOutBtn.setOnClickListener(
++                    v -> {
++                        LocalAccountManagerDelegate.signOutLocalAccount(this);
++                        setStatus("Signed out. Sign in below to link a Google account.");
++                        Toast.makeText(this, "Signed out of Google Sync", Toast.LENGTH_SHORT)
++                                .show();
++                    });
++            actionRow.addView(signOutBtn);
++            header.addView(actionRow);
++        }
++
++        root.addView(
++                header,
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++
++        try {
++            WebView webView = new WebView(this);
++            mWebView = webView;
++            WebSettings settings = webView.getSettings();
++            settings.setJavaScriptEnabled(true);
++            settings.setDomStorageEnabled(true);
++            settings.setDatabaseEnabled(true);
++
++            CookieManager cm = CookieManager.getInstance();
++            cm.setAcceptCookie(true);
++            cm.setAcceptThirdPartyCookies(webView, true);
++            cm.removeAllCookies(
++                    ignored -> {
++                        cm.flush();
++                        if (!mDestroyed && mWebView != null) {
++                            mWebView.loadUrl(EMBEDDED_SETUP_URL);
++                        }
++                    });
++
++            webView.setWebViewClient(
++                    new WebViewClient() {
++                        @Override
++                        public boolean shouldOverrideUrlLoading(
++                                WebView view, WebResourceRequest request) {
++                            String scheme = request.getUrl().getScheme();
++                            if ("http".equalsIgnoreCase(scheme)
++                                    || "https".equalsIgnoreCase(scheme)) {
++                                return false;
++                            }
++                            Log.w(TAG, "Ignoring non-http scheme in EmbeddedSetup: %s", scheme);
++                            return true;
++                        }
++
++                        @Override
++                        public @Nullable WebResourceResponse shouldInterceptRequest(
++                                WebView view, WebResourceRequest request) {
++                            checkForOAuthTokenCookie();
++                            return super.shouldInterceptRequest(view, request);
++                        }
++
++                        @Override
++                        public void onPageFinished(WebView view, String url) {
++                            super.onPageFinished(view, url);
++                            captureEmailFromDom();
++                            checkForOAuthTokenCookie();
++                        }
++                    });
++
++            root.addView(
++                    webView,
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
++            mHandler.postDelayed(mCookiePoller, 1500L);
++        } catch (Throwable t) {
++            Log.e(TAG, "Failed initializing WebView for EmbeddedSetup", t);
++            setStatus("WebView unavailable: " + t.getMessage());
++        }
++
++        setContentView(root);
++    }
++
++    @Override
++    protected void onDestroy() {
++        mDestroyed = true;
++        mHandler.removeCallbacks(mCookiePoller);
++        if (mWebView != null) {
++            mWebView.destroy();
++            mWebView = null;
++        }
++        super.onDestroy();
++    }
++
++    private int dp(int v) {
++        return (int)
++                TypedValue.applyDimension(
++                        TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
++    }
++
++    private void setStatus(String text) {
++        if (mStatusView != null) {
++            mStatusView.setText(text);
++        }
++    }
++
++    private void captureEmailFromDom() {
++        WebView wv = mWebView;
++        if (wv == null || mDestroyed) {
++            return;
++        }
++        wv.evaluateJavascript(
++                "(() => {"
++                        + "const inp = document.querySelector('input[type=\"email\"]');"
++                        + "if (inp && inp.value && inp.value.includes('@')) return inp.value;"
++                        + "const el = document.querySelector('[data-email]');"
++                        + "if (el && el.getAttribute('data-email')) return el.getAttribute('data-email');"
++                        + "const m = (document.body ? document.body.innerText : '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);"
++                        + "return m ? m[0] : '';"
++                        + "})()",
++                value -> {
++                    if (value != null) {
++                        String cleaned = value.replace("\"", "").trim();
++                        if (cleaned.contains("@")) {
++                            mCapturedEmail = cleaned;
++                        }
++                    }
++                });
++    }
++
++    private void checkForOAuthTokenCookie() {
++        if (mExchanging.get()) {
++            return;
++        }
++        CookieManager cm = CookieManager.getInstance();
++        String cookieStr = cm.getCookie("https://accounts.google.com");
++        if (cookieStr == null || !cookieStr.contains("oauth_token=")) {
++            return;
++        }
++        String oauthToken = extractCookie(cookieStr, "oauth_token");
++        if (oauthToken == null || !oauthToken.startsWith("oauth2_4/")) {
++            return;
++        }
++        if (!mExchanging.compareAndSet(false, true)) {
++            return;
++        }
++
++        Log.w(TAG, "Captured EmbeddedSetup oauth_token cookie (len=%d)", oauthToken.length());
++        runOnUiThread(() -> setStatus("Got Google consent! Exchanging for master token..."));
++
++        String emailHint = mCapturedEmail;
++        new Thread(() -> completeExchange(emailHint, oauthToken), "GpsOAuthExchange").start();
++    }
++
++    private static @Nullable String extractCookie(String cookieHeader, String name) {
++        String prefix = name + "=";
++        for (String part : cookieHeader.split(";")) {
++            String trimmed = part.trim();
++            if (trimmed.startsWith(prefix)) {
++                return trimmed.substring(prefix.length()).trim();
++            }
++        }
++        return null;
++    }
++
++    private void completeExchange(@Nullable String emailHint, String oauthToken) {
++        try {
++            String androidId = GpsOAuthClient.generateRandomAndroidIdHex();
++            GpsOAuthClient.ExchangeResult ex =
++                    GpsOAuthClient.exchangeToken(emailHint, oauthToken, androidId);
++            if (ex.masterToken == null
++                    || ex.masterToken.isEmpty()
++                    || ex.email == null
++                    || ex.email.isEmpty()
++                    || ex.gaiaId == null
++                    || ex.gaiaId.isEmpty()) {
++                failExchange(
++                        "Token exchange failed (http="
++                                + ex.httpCode
++                                + ", err="
++                                + ex.error
++                                + "). Try signing in again.");
++                return;
++            }
++
++            runOnUiThread(
++                    () ->
++                            setStatus(
++                                    "Master token ready for "
++                                            + ex.email
++                                            + "! Minting Sync token..."));
++
++            GpsOAuthClient.OAuthResult syncRes =
++                    GpsOAuthClient.performOAuth(
++                            ex.email, ex.masterToken, androidId, GpsOAuthClient.CHROMESYNC_SERVICE);
++            if (syncRes.accessToken == null || syncRes.accessToken.isEmpty()) {
++                failExchange(
++                        "Sync token mint failed (http="
++                                + syncRes.httpCode
++                                + ", err="
++                                + syncRes.error
++                                + ").");
++                return;
++            }
++
++            LocalAccountManagerDelegate.saveMasterAccount(
++                    this,
++                    ex.email,
++                    ex.gaiaId,
++                    androidId,
++                    ex.masterToken,
++                    syncRes.accessToken,
++                    syncRes.expiryEpochSecs);
++
++            runOnUiThread(
++                    () -> {
++                        CookieManager.getInstance().removeAllCookies(null);
++                        CookieManager.getInstance().flush();
++                        Toast.makeText(
++                                        this,
++                                        "Google Sync active: "
++                                                + ex.email
++                                                + " ("
++                                                + LocalAccountManagerDelegate.BUILD_TAG
++                                                + ")",
++                                        Toast.LENGTH_LONG)
++                                .show();
++                        finish();
++                    });
++        } catch (Exception e) {
++            Log.e(TAG, "Exchange failed", e);
++            failExchange("Error: " + e.getMessage());
++        }
++    }
++
++    private void failExchange(String msg) {
++        mExchanging.set(false);
++        runOnUiThread(
++                () -> {
++                    setStatus(msg);
++                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
++                });
++    }
++}

@@ -1,0 +1,741 @@
+diff --git a/base/android/java/src/org/chromium/base/VirtualDocumentPath.java b/base/android/java/src/org/chromium/base/VirtualDocumentPath.java
+index d44af1f958..97a2fc3374 100644
+--- a/base/android/java/src/org/chromium/base/VirtualDocumentPath.java
++++ b/base/android/java/src/org/chromium/base/VirtualDocumentPath.java
+@@ -217,6 +217,20 @@ class VirtualDocumentPath {
+     ResolveResult resolveDocument() {
+         Uri tree = DocumentsContract.buildTreeDocumentUri(mAuthority, mTreeId);
+         Uri rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, mTreeId);
++        if ("com.android.externalstorage.documents".equals(mAuthority)
++                && mRelativePath.length > 0) {
++            String rel = String.join("/", mRelativePath);
++            ResolveResult fast =
++                    queryDocument(
++                            tree,
++                            DocumentsContract.buildDocumentUriUsingTree(
++                                    tree,
++                                    mTreeId.endsWith(":") ? mTreeId + rel : mTreeId + "/" + rel),
++                            null);
++            if (fast.status == FileError.FILE_OK) {
++                return fast;
++            }
++        }
+         ResolveResult current = queryDocument(tree, rootUri, null);
+         for (String name : mRelativePath) {
+             if (current.status != FileError.FILE_OK || current.contentUri == null) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 4de5939da4..67e362b878 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -2830,7 +2830,7 @@ public class ToolbarManager
+                                                         mActivityTabProvider.asObservable(),
+                                                         mTabCreatorManager.getTabCreator(false),
+                                                         getBrowsingModeThemeColorProvider(),
+-                                                        (ToolbarTablet) mToolbarLayout,
++                                                        mToolbarLayout,
+                                                         contextMenuPopulatorFactory,
+                                                         selectionDropdownMenuDelegate,
+                                                         mTabModelSelector,
+diff --git a/chrome/browser/chrome_browser_field_trials.cc b/chrome/browser/chrome_browser_field_trials.cc
+index ff54991198..5759a8109b 100644
+--- a/chrome/browser/chrome_browser_field_trials.cc
++++ b/chrome/browser/chrome_browser_field_trials.cc
+@@ -45,6 +45,7 @@
+ #include "chrome/browser/media/webrtc/desktop_media_picker.h"
+ #include "chrome/common/chrome_features.h"
+ #include "components/autofill/core/common/autofill_features.h"
++#include "components/download/public/common/download_features.h"
+ #include "content/common/features.h"
+ #include "content/public/common/content_features.h"
+ #include "gpu/config/gpu_finch_features.h"
+@@ -139,6 +140,16 @@ void ChromeBrowserFieldTrials::RegisterFeatureOverrides(
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #if BUILDFLAG(IS_DESKTOP_ANDROID)
++  feature_overrides.EnableFeature(chrome::android::kSubmenusInAppMenu);
++  feature_overrides.EnableFeature(features::kAndroidDevToolsFrontend);
++  feature_overrides.EnableFeature(kAndroidMediaPicker);
++  feature_overrides.EnableFeature(features::kUserMediaScreenCapturing);
++  feature_overrides.EnableFeature(media::kAndroidEnableBackgroundMediaCapturing);
++  feature_overrides.EnableFeature(media::kAutoPictureInPictureAndroid);
++  feature_overrides.EnableFeature(chrome::android::kLoadAllTabsAtStartup);
++  feature_overrides.EnableFeature(chrome::android::kChromeNativeUrlOverriding);
++  feature_overrides.EnableFeature(download::features::kEnableDownloadSaveAsContextMenu);
++#if 0
+   // Nota bene: Anything here is expected to be short-lived, unless deemed too
+   // risky to launch to non-desktop platforms. New features being added here
+   // should be the exception, and not the norm. Instead, you should place the
+@@ -381,6 +392,7 @@ void ChromeBrowserFieldTrials::RegisterFeatureOverrides(
+   // LFF devices.
+   feature_overrides.EnableFeature(features::kAndroidDevToolsFrontend);
+ 
++#endif  // 0
+ #endif  // BUILDFLAG(IS_DESKTOP_ANDROID)
+   // Desktop-first features which are past incubation should either end up here,
+   // or to a finch trial that enables it for all form factors.
+diff --git a/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc b/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc
+index 44347aed1c..122c0d3ec9 100644
+--- a/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc
++++ b/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc
+@@ -95,10 +95,16 @@ void RequestDesktopSiteWebContentsObserverAndroid::DidStartNavigation(
+       ShouldAllowOnExternalDisplay(is_global_setting);
+   desktop_mode |= should_allow_on_external_display;
+ 
++  // Always use Desktop UA for Chrome Web Store so "Add to Chrome" works on phones.
++  if (url.host() == "chromewebstore.google.com") {
++    desktop_mode = true;
++  }
++
+   // Override UA for renderer initiated navigation only. UA override for browser
+   // initiated navigation is handled on Java side. This is to workaround known
+   // issues crbug.com/40801643 and crbug.com/40799177.
+-  if (navigation_handle->IsRendererInitiated()) {
++  if (navigation_handle->IsRendererInitiated() ||
++      url.host() == "chromewebstore.google.com") {
+     navigation_handle->SetIsOverridingUserAgent(desktop_mode);
+   }
+ 
+diff --git a/chrome/browser/download/download_crx_util.cc b/chrome/browser/download/download_crx_util.cc
+index d6c2c8d29f..545b4f815c 100644
+--- a/chrome/browser/download/download_crx_util.cc
++++ b/chrome/browser/download/download_crx_util.cc
+@@ -90,6 +90,17 @@ std::unique_ptr<ExtensionInstallPrompt> CreateExtensionInstallPrompt(
+ }  // namespace
+ 
+ bool OffStoreInstallAllowedByPrefs(Profile* profile, const DownloadItem& item) {
++  if (const auto& o = item.GetRequestInitiator();
++      o && o->scheme() == "chrome-extension") {
++    return true;
++  }
++  for (const char* d : {"addons.opera.com", "operacdn.com",
++                        "microsoftedge.microsoft.com", "edge.microsoft.com",
++                        "delivery.mp.microsoft.com"}) {
++    if (item.GetURL().DomainIs(d) || item.GetReferrerUrl().DomainIs(d)) {
++      return true;
++    }
++  }
+   return g_allow_offstore_install_for_testing ||
+          extensions::ExtensionManagementFactory::GetForBrowserContext(profile)
+              ->IsOffstoreInstallAllowed(item.GetURL(), item.GetReferrerUrl());
+diff --git a/chrome/browser/extensions/api/BUILD.gn b/chrome/browser/extensions/api/BUILD.gn
+index 96c5936bcb..a6a6af8d83 100644
+--- a/chrome/browser/extensions/api/BUILD.gn
++++ b/chrome/browser/extensions/api/BUILD.gn
+@@ -53,6 +53,7 @@ group("api_implementations") {
+     "//chrome/browser/extensions/api/reading_list",
+     "//chrome/browser/extensions/api/runtime",
+     "//chrome/browser/extensions/api/search",
++    "//chrome/browser/extensions/api/settings_overrides",
+     "//chrome/browser/extensions/api/side_panel",
+     "//chrome/browser/extensions/api/tab_capture",
+     "//chrome/browser/extensions/api/tab_groups",
+diff --git a/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc b/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
+index b23167f742..01cae96414 100644
+--- a/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
++++ b/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/extensions/api/processes/processes_api.h"
+ #include "chrome/browser/extensions/api/reading_list/reading_list_event_router_factory.h"
+ #include "chrome/browser/extensions/api/sessions/sessions_api.h"
++#include "chrome/browser/extensions/api/settings_overrides/settings_overrides_api.h"
+ #include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
+ #include "chrome/browser/extensions/api/tab_capture/tab_capture_registry.h"
+ #include "chrome/browser/extensions/api/tab_groups/tab_groups_event_router_factory.h"
+@@ -102,6 +103,7 @@ void EnsureApiBrowserContextKeyedServiceFactoriesBuilt() {
+   extensions::ProcessesAPI::GetFactoryInstance();
+   extensions::ReadingListEventRouterFactory::GetInstance();
+   extensions::SessionsAPI::GetFactoryInstance();
++  extensions::SettingsOverridesAPI::GetFactoryInstance();
+   extensions::SidePanelService::GetFactoryInstance();
+   extensions::TabCaptureRegistry::GetFactoryInstance();
+   extensions::TabGroupsEventRouterFactory::GetInstance();
+diff --git a/chrome/browser/extensions/api/settings_overrides/BUILD.gn b/chrome/browser/extensions/api/settings_overrides/BUILD.gn
+index 140528be23..31a8f3f19d 100644
+--- a/chrome/browser/extensions/api/settings_overrides/BUILD.gn
++++ b/chrome/browser/extensions/api/settings_overrides/BUILD.gn
+@@ -4,7 +4,7 @@
+ 
+ import("//extensions/buildflags/buildflags.gni")
+ 
+-assert(enable_extensions)
++assert(enable_extensions_core)
+ 
+ source_set("settings_overrides") {
+   sources = [
+diff --git a/chrome/browser/extensions/extension_service.cc b/chrome/browser/extensions/extension_service.cc
+index bbfff3d18e..e33139dea8 100644
+--- a/chrome/browser/extensions/extension_service.cc
++++ b/chrome/browser/extensions/extension_service.cc
+@@ -806,6 +806,23 @@ void ExtensionService::OnExtensionHostRenderProcessGone(
+       FROM_HERE, base::BindOnce(&ExtensionRegistrar::TerminateExtension,
+                                 extension_registrar_->GetWeakPtr(),
+                                 extension_host->extension_id()));
++  content::RenderProcessHost* process = extension_host->render_process_host();
++  if (process &&
++      base::TimeTicks::Now() - process->GetProcessLaunchedTime() <
++          base::Minutes(1)) {
++    return;
++  }
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::WeakPtr<ExtensionService> service, const ExtensionId& id) {
++            if (service && !g_browser_process->IsShuttingDown() &&
++                service->registry_->terminated_extensions().Contains(id)) {
++              service->extension_registrar_->ReloadExtensionWithQuietFailure(id);
++            }
++          },
++          weak_ptr_factory_.GetWeakPtr(), extension_host->extension_id()),
++      base::Seconds(3));
+ }
+ 
+ void ExtensionService::OnRenderProcessHostCreated(
+diff --git a/chrome/browser/profiles/profile_destroyer.cc b/chrome/browser/profiles/profile_destroyer.cc
+index b21c05ff43..3ca2d4dda4 100644
+--- a/chrome/browser/profiles/profile_destroyer.cc
++++ b/chrome/browser/profiles/profile_destroyer.cc
+@@ -23,6 +23,7 @@
+ #include "chrome/browser/browser_features.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "content/public/browser/render_process_host.h"
++#include "content/public/browser/web_contents.h"
+ 
+ namespace {
+ 
+@@ -214,6 +215,10 @@ void ProfileDestroyer::DestroyOTRProfileWhenAppropriateWithTimeout(
+                 proto->set_is_off_the_record(profile->IsOffTheRecord());
+               });
+ 
++  if (content::WebContents::HasLiveWebContentsForBrowserContext(profile)) {
++    return;
++  }
++
+   profile->MaybeSendDestroyedNotification();
+ 
+   HostSet profile_hosts;
+diff --git a/chrome/browser/resources/extensions/extensions.html b/chrome/browser/resources/extensions/extensions.html
+index ac398cfc33..f03a5c9206 100644
+--- a/chrome/browser/resources/extensions/extensions.html
++++ b/chrome/browser/resources/extensions/extensions.html
+@@ -4,6 +4,7 @@
+ <head>
+   <meta charset="utf8">
+   <meta name="color-scheme" content="light dark">
++  <meta name="viewport" content="width=device-width">
+   <title>$i18n{title}</title>
+   <base href="chrome://extensions">
+   <link rel="stylesheet" href="chrome://resources/css/md_colors.css">
+diff --git a/chrome/browser/resources/extensions/item_list.css b/chrome/browser/resources/extensions/item_list.css
+index 05cc88e7a7..5bf72f6775 100644
+--- a/chrome/browser/resources/extensions/item_list.css
++++ b/chrome/browser/resources/extensions/item_list.css
+@@ -10,7 +10,7 @@
+ 
+ .items-container,
+ #content-wrapper {
+-  --extensions-card-width: 400px;
++  --extensions-card-width: 96%;
+ }
+ 
+ #container {
+@@ -20,7 +20,7 @@
+ 
+ #content-wrapper {
+   min-width: var(--extensions-card-width);
+-  padding: 24px 60px 64px;
++  padding: 24px 0 64px;
+ }
+ 
+ #content-wrapper:has(extensions-review-panel),
+diff --git a/chrome/browser/resources/extensions/shared_vars.css b/chrome/browser/resources/extensions/shared_vars.css
+index 2c4ab4018c..713074f218 100644
+--- a/chrome/browser/resources/extensions/shared_vars.css
++++ b/chrome/browser/resources/extensions/shared_vars.css
+@@ -18,7 +18,7 @@ html {
+   --extensions-card-height: 160px;
+   --separator-gap: 9px;
+   --sidebar-width: 256px;
+-  --cr-toolbar-field-width: 680px;
++  --cr-toolbar-field-width: 96%;
+   --paper-grey-300: #e0e0e0;
+   --panel-icon-color: var(--google-grey-700);
+ }
+diff --git a/chrome/browser/resources/extensions/toggle_row.css b/chrome/browser/resources/extensions/toggle_row.css
+index bc5311b8ec..d59786d4a1 100644
+--- a/chrome/browser/resources/extensions/toggle_row.css
++++ b/chrome/browser/resources/extensions/toggle_row.css
+@@ -11,7 +11,7 @@
+ :host {
+   align-items: center;
+   display: flex;
+-  touch-action: none;
++  touch-action: pan-y;
+ }
+ 
+ input {
+diff --git a/chrome/browser/ui/android/desktop_site/java/src/org/chromium/chrome/browser/desktop_site/DesktopSiteUtils.java b/chrome/browser/ui/android/desktop_site/java/src/org/chromium/chrome/browser/desktop_site/DesktopSiteUtils.java
+index 028311d52e..440c295ff3 100644
+--- a/chrome/browser/ui/android/desktop_site/java/src/org/chromium/chrome/browser/desktop_site/DesktopSiteUtils.java
++++ b/chrome/browser/ui/android/desktop_site/java/src/org/chromium/chrome/browser/desktop_site/DesktopSiteUtils.java
+@@ -192,6 +192,12 @@ public class DesktopSiteUtils {
+      * @param profile The current {@link Profile}.
+      */
+     public static void maybeDefaultEnableWindowSetting(Activity activity, Profile profile) {
++        WebsitePreferenceBridge.setContentSettingCustomScope(
++                profile,
++                ContentSettingsType.REQUEST_DESKTOP_SITE,
++                "[*.]chromewebstore.google.com",
++                SITE_WILDCARD,
++                ContentSetting.ALLOW);
+         int smallestScreenWidthDp = DisplayUtil.getCurrentSmallestScreenWidth(activity);
+         boolean isOnExternalDisplay = isOnExternalDisplay(activity);
+         if (isOnExternalDisplay
+@@ -216,6 +222,10 @@ public class DesktopSiteUtils {
+      */
+     public static boolean shouldOverrideDesktopSite(
+             Profile profile, @Nullable GURL url, Context context) {
++        // Always serve Desktop Site for Chrome Web Store so "Add to Chrome" works on phones.
++        if (url != null && "chromewebstore.google.com".equals(url.getHost())) {
++            return true;
++        }
+         // For --request-desktop-sites, always override the user agent.
+         if (CommandLine.getInstance().hasSwitch(ChromeSwitches.REQUEST_DESKTOP_SITES)) {
+             return true;
+@@ -245,6 +255,9 @@ public class DesktopSiteUtils {
+      * @return Whether the desktop site should be requested.
+      */
+     public static boolean isDesktopSiteEnabled(Profile profile, GURL url) {
++        if (url != null && "chromewebstore.google.com".equals(url.getHost())) {
++            return true;
++        }
+         return WebsitePreferenceBridge.getContentSetting(
+                         profile, ContentSettingsType.REQUEST_DESKTOP_SITE, url, url)
+                 == ContentSetting.ALLOW;
+diff --git a/chrome/browser/ui/android/extensions/extension_action_popup_contents.cc b/chrome/browser/ui/android/extensions/extension_action_popup_contents.cc
+index d26cb84ce4..47c8e00cee 100644
+--- a/chrome/browser/ui/android/extensions/extension_action_popup_contents.cc
++++ b/chrome/browser/ui/android/extensions/extension_action_popup_contents.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/android/extensions/extension_action_popup_contents.h"
+ 
+ #include "base/android/jni_string.h"
++#include "ui/base/device_form_factor.h"
+ #include "chrome/browser/devtools/devtools_toggle_action.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/extensions/extension_view_host.h"
+@@ -145,6 +146,10 @@ void ExtensionActionPopupContents::OnLoaded() {
+   }
+   Java_ExtensionActionPopupContents_onLoaded(AttachCurrentThread(),
+                                              java_object_);
++  if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_PHONE) {
++    Java_ExtensionActionPopupContents_resizeDueToAutoResize(
++        AttachCurrentThread(), java_object_, 100000, 100000);
++  }
+ }
+ 
+ void ExtensionActionPopupContents::LoadInitialPage() {
+@@ -153,6 +158,9 @@ void ExtensionActionPopupContents::LoadInitialPage() {
+ 
+ void ExtensionActionPopupContents::SetUpNewMainFrame(
+     RenderFrameHost* render_frame_host) {
++  if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_PHONE) {
++    return;
++  }
+   render_frame_host->GetView()->EnableAutoResize(kMinSize, kMaxSize);
+ }
+ 
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionInstallDialogBridge.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionInstallDialogBridge.java
+index d034064eb5..780b473944 100644
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionInstallDialogBridge.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionInstallDialogBridge.java
+@@ -69,7 +69,7 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
+         this.mPropertyModelBuilder =
+                 new PropertyModel.Builder(ModalDialogProperties.ALL_KEYS)
+                         .with(ModalDialogProperties.CONTROLLER, this)
+-                        .with(ModalDialogProperties.FILTER_TOUCH_FOR_SECURITY, true)
++                        .with(ModalDialogProperties.FILTER_TOUCH_FOR_SECURITY, false)
+                         .with(
+                                 ModalDialogProperties.BUTTON_TAP_PROTECTION_PERIOD_MS,
+                                 UiUtils.PROMPT_INPUT_PROTECTION_SHORT_DELAY_MS);
+diff --git a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+index 9e1f21d5a0..ad7d4492a2 100644
+--- a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
++++ b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+@@ -67,6 +67,13 @@ found in the LICENSE file.
+             android:layout_width="52dp"
+             style="@style/ToolbarHoverableButton"/>
+ 
++        <ViewStub
++            android:id="@+id/extensions_toolbar_container_stub"
++            android:inflatedId="@+id/extensions_toolbar_container"
++            android:layout_width="wrap_content"
++            android:layout_height="?attr/toolbarButtonHeight"
++            android:layout_marginVertical="?attr/toolbarButtonMarginVertical" />
++
+         <ViewStub
+             android:id="@+id/signin_button_stub"
+             android:layout="@layout/signin_button_view"
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
+index 348709b581..ce18c7157b 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
+@@ -227,6 +227,10 @@ public class ExtensionActionListCoordinator implements Destroyable {
+     }
+ 
+     public class RecyclerViewDelegate {
++        public View getContainerView() {
++            return mContainer;
++        }
++
+         /**
+          * Retrieves the view representing the button for a specific extension action.
+          *
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+index da03f2af98..136f97150d 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+@@ -712,7 +712,7 @@ class ExtensionActionListMediator implements Destroyable {
+ 
+         ListMenuButton buttonView =
+                 (ListMenuButton) mRecyclerViewDelegate.getButtonViewForId(actionId);
+-        if (buttonView == null) {
++        if (false) {
+             contents.destroy();
+             mActionState = new ActionState.Idle();
+             undoPopout();
+@@ -730,13 +730,15 @@ class ExtensionActionListMediator implements Destroyable {
+         // the "pressed" look while loading the action popup too. For context menu {@link
+         // ListMenuButton} already handles this, but not for popup where we show the window
+         // ourselves.
+-        buttonView.setIsPressed(true);
++        if (buttonView != null) {
++            buttonView.setIsPressed(true);
++        }
+ 
+         ExtensionActionPopup popup =
+                 new ExtensionActionPopup(
+                         activity,
+                         mWindowAndroid,
+-                        buttonView,
++                        buttonView != null ? buttonView : mRecyclerViewDelegate.getContainerView(),
+                         actionId,
+                         contents,
+                         mContextMenuPopulatorFactory,
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+index 157f6a21a9..3bcf252d69 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+@@ -119,6 +119,10 @@ class ExtensionActionPopup implements Destroyable {
+                 windowAndroid,
+                 WebContents.createDefaultInternalsHolder());
+ 
++        {
++            android.view.View decor = activity.getWindow().getDecorView();
++            webContents.setSize(decor.getWidth(), decor.getHeight());
++        }
+         mPopupWindowAndroid =
+                 new ActivityWindowAndroid(
+                         activity,
+@@ -127,6 +131,12 @@ class ExtensionActionPopup implements Destroyable {
+                         /* insetObserver= */ null,
+                         /* occlusionTrackingAllowed= */ true) {
+                     @Override
++                    public void requestPermissions(
++                            String[] permissions,
++                            org.chromium.ui.permissions.PermissionCallback callback) {
++                        windowAndroid.requestPermissions(permissions, callback);
++                    }
++                    @Override
+                     public @Nullable ModalDialogManager getModalDialogManager() {
+                         return windowAndroid.getModalDialogManager();
+                     }
+@@ -157,7 +167,14 @@ class ExtensionActionPopup implements Destroyable {
+                                 activity.getWindow().getDecorView(),
+                                 new ColorDrawable(Color.WHITE),
+                                 () -> mThinWebView.getView(),
+-                                new ViewRectProvider(anchorView))
++                                new ViewRectProvider(anchorView) {
++                                    @Override
++                                    public boolean onPreDraw() {
++                                        return org.chromium.ui.base.SelectFileDialog.isSelectingFile(
++                                                        mPopupWindowAndroid)
++                                                || super.onPreDraw();
++                                    }
++                                })
+                         .setHorizontalOverlapAnchor(true)
+                         // The popup should close on focus loss only if it's not being inspected.
+                         // Otherwise, opening the devtools window would automatically close the
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+index 5ab7710131..e02942852b 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+@@ -195,6 +195,9 @@ public class ExtensionsToolbarCoordinatorImpl
+         mPrefChangeRegistrar = PrefServiceUtil.createFor(profile);
+         mPrefChangeRegistrar.addObserver(
+                 Pref.PIN_EXTENSIONS_MENU_BUTTON, this::updateMenuButtonPinState);
++        if (!mPrefService.getBoolean(Pref.PIN_EXTENSIONS_MENU_BUTTON)) {
++            mContainer.findViewById(R.id.extensions_menu_button).setVisibility(View.GONE);
++        }
+         context.registerComponentCallbacks(this);
+         mWasWindowCompact =
+                 context.getResources().getConfiguration().screenWidthDp
+@@ -507,6 +510,9 @@ public class ExtensionsToolbarCoordinatorImpl
+             // Trigger layout and wait for the toolbar to provide us with width allocation.
+             ViewUtils.requestLayout(
+                     mContainer, "ExtensionsToolbarCoordinatorImpl.requestLayoutWithViewUtils()");
++            if (!isMenuButtonPinned()) {
++                mContainer.findViewById(R.id.extensions_menu_button).setVisibility(View.GONE);
++            }
+         }
+     }
+ 
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index 5c44a56685..9f4aad3a9a 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -1702,6 +1702,18 @@ public class ToolbarPhone extends ToolbarLayout
+             canvas.restore();
+         }
+ 
++        {
++            View extContainer = findViewById(R.id.extensions_toolbar_container);
++            if (extContainer != null
++                    && extContainer.getVisibility() != View.GONE
++                    && extContainer.getWidth() != 0) {
++                canvas.save();
++                ViewUtils.translateCanvasToView(mToolbarButtonsContainer, extContainer, canvas);
++                extContainer.draw(canvas);
++                canvas.restore();
++            }
++        }
++
+         // Draw the signin button if visible.
+         if (mSigninButtonCoordinator != null && mSigninButtonCoordinator.isVisible()) {
+             View signinButtonView = mSigninButtonCoordinator.getViewForDrawing();
+diff --git a/chrome/common/extensions/api/_api_features.json b/chrome/common/extensions/api/_api_features.json
+index 61dc6790bb..0d54db4ca6 100644
+--- a/chrome/common/extensions/api/_api_features.json
++++ b/chrome/common/extensions/api/_api_features.json
+@@ -77,6 +77,7 @@
+     "dependencies": ["permission:glicPrivate.invoke"]
+   },
+   "app": {
++    "platforms": ["chromeos", "linux", "mac", "win"],
+     "blocklist": [
+       // Quickoffice
+       "2FC374607C2DF285634B67C64A2E356C607091C3",
+diff --git a/chrome/common/extensions/api/_manifest_features.json b/chrome/common/extensions/api/_manifest_features.json
+index 845a7f6955..aea4ff9583 100644
+--- a/chrome/common/extensions/api/_manifest_features.json
++++ b/chrome/common/extensions/api/_manifest_features.json
+@@ -18,7 +18,7 @@
+   "chrome_settings_overrides": {
+     "channel": "stable",
+     "extension_types": ["extension"],
+-    "platforms": ["win", "mac"]
++    "platforms": ["win", "mac", "desktop_android"]
+   },
+   "minimum_chrome_version": {
+     "channel": "stable",
+diff --git a/chrome/common/extensions/api/api_sources.gni b/chrome/common/extensions/api/api_sources.gni
+index 60af02a129..4178fefdd3 100644
+--- a/chrome/common/extensions/api/api_sources.gni
++++ b/chrome/common/extensions/api/api_sources.gni
+@@ -60,6 +60,8 @@ if (enable_guest_view) {
+ # Schemas that should be used only to generate the JSON strings and function
+ # registration. These do not generate the strong C++ types.
+ uncompiled_sources_ = [
++  "browser_action.json",
++  "page_action.json",
+   "action.json",
+   "browsing_data.json",
+   "commands.json",
+diff --git a/components/omnibox/browser/autocomplete_result.cc b/components/omnibox/browser/autocomplete_result.cc
+index 3d652e5ab6..57bbfc431f 100644
+--- a/components/omnibox/browser/autocomplete_result.cc
++++ b/components/omnibox/browser/autocomplete_result.cc
+@@ -81,7 +81,7 @@ namespace {
+ 
+ constexpr bool is_android_any = !!BUILDFLAG(IS_ANDROID);
+ constexpr bool is_android_desktop = !!BUILDFLAG(IS_DESKTOP_ANDROID);
+-constexpr bool is_android_mobile = is_android_any && !is_android_desktop;
++constexpr bool is_android_mobile = is_android_any && is_android_desktop;
+ constexpr bool is_ios = !!BUILDFLAG(IS_IOS);
+ constexpr bool is_desktop = !(is_android_mobile || is_ios);
+ 
+diff --git a/components/omnibox/browser/zero_suggest_verbatim_match_provider.cc b/components/omnibox/browser/zero_suggest_verbatim_match_provider.cc
+index 70c99f4128..e70c025b7e 100644
+--- a/components/omnibox/browser/zero_suggest_verbatim_match_provider.cc
++++ b/components/omnibox/browser/zero_suggest_verbatim_match_provider.cc
+@@ -28,7 +28,7 @@
+ 
+ namespace {
+ constexpr bool is_android = !!BUILDFLAG(IS_ANDROID);
+-constexpr bool is_desktop_android = !!BUILDFLAG(IS_DESKTOP_ANDROID);
++constexpr bool is_desktop_android = false;
+ 
+ // Returns whether specific context is eligible for a verbatim match.
+ // Offers verbatim match for:
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 861b89ba9b..858d2f2b87 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -1410,6 +1410,16 @@ PopupExclusionAreaIntersection CheckPopupPermissionExclusionAreaIntersection(
+ 
+ }  // namespace
+ 
++bool WebContents::HasLiveWebContentsForBrowserContext(
++    BrowserContext* browser_context) {
++  for (WebContentsImpl* web_contents : WebContentsImpl::GetAllWebContents()) {
++    if (web_contents->GetBrowserContext() == browser_context) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ WebContentsImpl::WebContentsImpl(BrowserContext* browser_context)
+     : ColorProviderSourceObserver(DefaultColorProviderSource::GetInstance()),
+       delegate_(nullptr),
+diff --git a/content/public/android/java/src/org/chromium/content/browser/ChildProcessLauncherHelperImpl.java b/content/public/android/java/src/org/chromium/content/browser/ChildProcessLauncherHelperImpl.java
+index c81828ed67..cebe054a63 100644
+--- a/content/public/android/java/src/org/chromium/content/browser/ChildProcessLauncherHelperImpl.java
++++ b/content/public/android/java/src/org/chromium/content/browser/ChildProcessLauncherHelperImpl.java
+@@ -348,6 +348,7 @@ public final class ChildProcessLauncherHelperImpl {
+     // The initial value is calculated from whether the process is sandboxed and is a spare
+     // renderer.
+     private @ChildProcessImportance int mEffectiveImportance;
++    private final boolean mIsExtensionProcess;
+     private boolean mVisible;
+ 
+     private boolean mDroppedStrongBingingDueToBackgrounding;
+@@ -766,6 +767,10 @@ public final class ChildProcessLauncherHelperImpl {
+             mEffectiveImportance = ChildProcessImportance.IMPORTANT;
+         }
+ 
++        mIsExtensionProcess = Arrays.asList(commandLine).contains("--extension-process");
++        if (mIsExtensionProcess) {
++            mEffectiveImportance = ChildProcessImportance.IMPORTANT;
++        }
+         if (!ApplicationStatus.isInitialized()) return;
+         if (sWindowFocusListener == null
+                 && ContentFeatureList.sStrictHighRankProcessLRU.isEnabled()) {
+@@ -894,6 +899,9 @@ public final class ChildProcessLauncherHelperImpl {
+             boolean boostForLoading,
+             boolean isSpareRenderer,
+             @ChildProcessImportance int importance) {
++        if (mIsExtensionProcess) {
++            importance = ChildProcessImportance.IMPORTANT;
++        }
+         assert LauncherThread.runningOnLauncherThread();
+         assert mLauncher.getPid() == pid
+                 : "The provided pid ("
+diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
+index 50aa101a5c..7843880471 100644
+--- a/content/public/browser/web_contents.h
++++ b/content/public/browser/web_contents.h
+@@ -445,6 +445,8 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
+   //   `rfh->GetPage().IsPrimary()` to check for primary. Fenced frames are
+   //   one case where a RenderFrameHost can be active but not primary.
+   CONTENT_EXPORT static WebContents* FromRenderFrameHost(RenderFrameHost* rfh);
++  CONTENT_EXPORT static bool HasLiveWebContentsForBrowserContext(
++      BrowserContext* browser_context);
+ 
+   // Returns the WebContents associated with the |frame_tree_node_id|. This may
+   // return nullptr if the RenderFrameHost is shutting down.
+diff --git a/extensions/browser/api/webstore_private/webstore_private_api.cc b/extensions/browser/api/webstore_private/webstore_private_api.cc
+index 1447e9595c..4e5e8e83b9 100644
+--- a/extensions/browser/api/webstore_private/webstore_private_api.cc
++++ b/extensions/browser/api/webstore_private/webstore_private_api.cc
+@@ -1619,7 +1619,7 @@ ExtensionFunction::ResponseAction
+ WebstorePrivateGetMV2DeprecationStatusFunction::Run() {
+   return RespondNow(ArgumentList(
+       api::webstore_private::GetMV2DeprecationStatus::Results::Create(
+-          api::webstore_private::MV2DeprecationStatus::kHardDisable)));
++          api::webstore_private::MV2DeprecationStatus::kNone)));
+ }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+diff --git a/extensions/browser/manifest_v2_handler.cc b/extensions/browser/manifest_v2_handler.cc
+index 5841d3dfbc..5e6b5c88e2 100644
+--- a/extensions/browser/manifest_v2_handler.cc
++++ b/extensions/browser/manifest_v2_handler.cc
+@@ -32,7 +32,7 @@ namespace extensions {
+ namespace {
+ 
+ // Whether to override the MV2 deprecation for testing purposes.
+-bool g_allow_mv2_for_testing = false;
++bool g_allow_mv2_for_testing = true;
+ 
+ // Returns the suffix to use for histograms related to the manifest location
+ // grouping.
+diff --git a/extensions/browser/process_manager.cc b/extensions/browser/process_manager.cc
+index 32c123e98e..55b4756f61 100644
+--- a/extensions/browser/process_manager.cc
++++ b/extensions/browser/process_manager.cc
+@@ -213,7 +213,7 @@ ProcessManager::ProcessManager(BrowserContext* context,
+ 
+   // Only the original profile needs to listen for ready to create background
+   // pages for all spanning extensions.
+-  if (!context->IsOffTheRecord()) {
++  if (true) {
+     ExtensionSystem::Get(context)->ready().Post(
+         FROM_HERE,
+         base::BindOnce(&ProcessManager::MaybeCreateStartupBackgroundHosts,
+diff --git a/extensions/browser/unpacked_installer.cc b/extensions/browser/unpacked_installer.cc
+index ea1612a8b8..007bcb792b 100644
+--- a/extensions/browser/unpacked_installer.cc
++++ b/extensions/browser/unpacked_installer.cc
+@@ -318,8 +318,9 @@ bool UnpackedInstaller::LoadExtension(mojom::ManifestLocation location,
+       file_util::LoadExtension(extension_path_, location, flags, error);
+ 
+   return extension_ &&
+-         extension_l10n_util::ValidateExtensionLocales(
+-             extension_path_, *extension_->manifest()->value(), error) &&
++         (extension_path_.IsVirtualDocumentPath() ||
++          extension_l10n_util::ValidateExtensionLocales(
++              extension_path_, *extension_->manifest()->value(), error)) &&
+          IndexAndPersistRulesIfNeeded(error);
+ }
+ 
+diff --git a/extensions/common/extension_l10n_util.cc b/extensions/common/extension_l10n_util.cc
+index 375bf23af4..b50a23ce8d 100644
+--- a/extensions/common/extension_l10n_util.cc
++++ b/extensions/common/extension_l10n_util.cc
+@@ -453,6 +453,9 @@ std::set<LanguageTag> GetValidLocales(const base::FilePath& locale_path,
+   base::FilePath locale_folder;
+   std::set<LanguageTag> valid_locales;
+   while (!(locale_folder = locales.Next()).empty()) {
++    if (locale_folder.IsContentUri()) {
++      locale_folder = locale_path.Append(locales.GetInfo().GetName());
++    }
+     std::string locale_name = locale_folder.BaseName().MaybeAsASCII();
+     if (locale_name.empty()) {
+       NOTREACHED();  // Not ASCII.
+diff --git a/extensions/common/manifest_handlers/default_locale_handler.cc b/extensions/common/manifest_handlers/default_locale_handler.cc
+index f47839432c..4b3a84cdcd 100644
+--- a/extensions/common/manifest_handlers/default_locale_handler.cc
++++ b/extensions/common/manifest_handlers/default_locale_handler.cc
+@@ -95,6 +95,9 @@ bool DefaultLocaleHandler::Validate(
+ 
+   base::FilePath locale_path;
+   while (!(locale_path = locales.Next()).empty()) {
++    if (locale_path.IsContentUri()) {
++      locale_path = path.Append(locales.GetInfo().GetName());
++    }
+     if (extension_l10n_util::ShouldSkipValidation(path, locale_path,
+                                                   all_locales))
+       continue;
+diff --git a/extensions/renderer/dispatcher.cc b/extensions/renderer/dispatcher.cc
+index 27280d7b62..023f92d5a6 100644
+--- a/extensions/renderer/dispatcher.cc
++++ b/extensions/renderer/dispatcher.cc
+@@ -340,7 +340,7 @@ Dispatcher::Dispatcher(
+   WebSecurityPolicy::RegisterURLSchemeAsNotAllowingJavascriptURLs(
+       extension_scheme);
+ 
+-#if !BUILDFLAG(IS_ANDROID)
++#if 1
+   // Currently, extensions are only available on desktop, and are process-
+   // separated from regular web contents. Therefore, it is safe to give them
+   // access to SharedArrayBuffers.

@@ -1,0 +1,523 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java b/chrome/android/java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java
+index d4da611bc9..b8f7266175 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java
+@@ -13,6 +13,8 @@ import android.app.ActivityManager.RecentTaskInfo;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.net.Uri;
++import android.os.Bundle;
++import android.provider.Browser;
+ import android.text.TextUtils;
+ 
+ import androidx.annotation.IntDef;
+@@ -115,8 +117,58 @@ public class LaunchIntentDispatcher {
+     /**
+      * Dispatches the intent to CustomTabActivity if the itent is a valid CustomTabActivity intent.
+      */
++    private static boolean isGoogleFeedSender(@Nullable String pkg) {
++        return "com.google.android.googlequicksearchbox".equals(pkg)
++                || "com.google.android.apps.magazines".equals(pkg);
++    }
++
++    private @Nullable String detectGoogleFeedSender() {
++        String launchedFrom = getCallingPackageIdentitySharing();
++        if (isGoogleFeedSender(launchedFrom)) return launchedFrom;
++        String calling = mActivity.getCallingPackage();
++        if (isGoogleFeedSender(calling)) return calling;
++        Uri ref = mActivity.getReferrer();
++        if (ref != null && "android-app".equals(ref.getScheme())) {
++            String host = ref.getHost();
++            if (isGoogleFeedSender(host)) return host;
++        }
++        String appId = IntentUtils.safeGetStringExtra(mIntent, Browser.EXTRA_APPLICATION_ID);
++        if (isGoogleFeedSender(appId)) return appId;
++        return null;
++    }
++
++    private void maybePromoteGoogleFeedToCustomTab() {
++        if (!Intent.ACTION_VIEW.equals(mIntent.getAction())) return;
++        if (IntentHandler.wasIntentSenderChrome(mIntent)) return;
++        String url = IntentHandler.getUrlFromIntent(mIntent);
++        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) return;
++        String sender = detectGoogleFeedSender();
++        if (sender == null) return;
++
++        boolean hadOptOut = CustomTabsIntent.shouldAlwaysUseBrowserUI(mIntent);
++        boolean hadSession = mIntent.hasExtra(CustomTabsIntent.EXTRA_SESSION);
++        IntentUtils.safeRemoveExtra(mIntent, "android.support.customtabs.extra.user_opt_out");
++        IntentUtils.safeRemoveExtra(
++                mIntent, CustomTabsIntent.EXTRA_SEND_TO_EXTERNAL_DEFAULT_HANDLER);
++        IntentUtils.safeRemoveExtra(mIntent, CustomTabsIntent.EXTRA_OPEN_IN_BROWSER_STATE);
++        if (!hadSession) {
++            Bundle sessionExtras = new Bundle();
++            sessionExtras.putBinder(CustomTabsIntent.EXTRA_SESSION, null);
++            mIntent.putExtras(sessionExtras);
++        }
++        Log.w(
++                TAG,
++                "Promoting Google feed intent from %s to CustomTabActivity (hadSession=%b,"
++                        + " hadOptOut=%b, afterOptOut=%b)",
++                sender,
++                hadSession,
++                hadOptOut,
++                CustomTabsIntent.shouldAlwaysUseBrowserUI(mIntent));
++    }
++
+     public static @Action int dispatchToCustomTabActivity(Activity currentActivity, Intent intent) {
+         LaunchIntentDispatcher dispatcher = new LaunchIntentDispatcher(currentActivity, intent);
++        dispatcher.maybePromoteGoogleFeedToCustomTab();
+         if (!isCustomTabIntent(dispatcher.mIntent)) return Action.CONTINUE;
+         if (shouldOverrideAlwaysOpenInBrowser(dispatcher.mIntent)) {
+             RecordUserAction.record("CustomTabs.AlwaysOpenInBrowserOverride");
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/autofill/settings/AutofillAndPasswordsFragment.java b/chrome/android/java/src/org/chromium/chrome/browser/autofill/settings/AutofillAndPasswordsFragment.java
+index 5c68537753..8d7885b4e4 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/autofill/settings/AutofillAndPasswordsFragment.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/autofill/settings/AutofillAndPasswordsFragment.java
+@@ -184,6 +184,7 @@ public class AutofillAndPasswordsFragment extends ChromeBaseSettingsFragment {
+                 });
+ 
+         PasswordsPreference passwordsPreference = findPreference(PREF_PASSWORDS);
++        passwordsPreference.setVisible(false);
+         passwordsPreference.setProfile(getProfile());
+         passwordsPreference.setManagedPreferenceDelegate(createManagedPreferenceDelegate());
+         passwordsPreference.setOnPreferenceClickListener(
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/document/ChromeLauncherActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/document/ChromeLauncherActivity.java
+index 0dbdb1698a..b39ca20f0b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/document/ChromeLauncherActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/document/ChromeLauncherActivity.java
+@@ -138,8 +138,8 @@ public class ChromeLauncherActivity extends Activity {
+         if (FirstRunFlowSequencer.launch(this, intent)) return;
+ 
+         // Check if we should launch a Custom Tab.
+-        if (LaunchIntentDispatcher.isCustomTabIntent(intent)) {
+-            LaunchIntentDispatcher.dispatchToCustomTabActivity(this, intent);
++        if (LaunchIntentDispatcher.dispatchToCustomTabActivity(this, intent)
++                != LaunchIntentDispatcher.Action.CONTINUE) {
+             return;
+         }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/ManageSyncSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/ManageSyncSettings.java
+index 0e536de36a..edece963fa 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/ManageSyncSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/ManageSyncSettings.java
+@@ -470,7 +470,9 @@ public class ManageSyncSettings extends ChromeBaseSettingsFragment
+ 
+         ChromeSwitchPreference passwordsToggle =
+                 findPreference(PREF_ACCOUNT_SECTION_PASSWORDS_TOGGLE);
+-        mSyncTypeSwitchPreferencesMap.put(UserSelectableType.PASSWORDS, passwordsToggle);
++        if (passwordsToggle != null) {
++            passwordsToggle.setVisible(false);
++        }
+         ChromeSwitchPreference paymentsToggle =
+                 findPreference(PREF_ACCOUNT_SECTION_PAYMENTS_TOGGLE);
+         mSyncTypeSwitchPreferencesMap.put(UserSelectableType.PAYMENTS, paymentsToggle);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index b1da848800..58a8c4f2cb 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -1035,7 +1035,6 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         assert shouldShowPasswordsAndAutofillParentItem();
+ 
+         List<ListItem> submenuItems = new ArrayList<>();
+-        submenuItems.add(buildGooglePasswordManagerItem());
+         submenuItems.add(buildPaymentsItem());
+         submenuItems.add(buildAddressesAndMoreItem());
+ 
+diff --git a/chrome/browser/android/content/content_utils.cc b/chrome/browser/android/content/content_utils.cc
+index 142a60bf54..b1c2906462 100644
+--- a/chrome/browser/android/content/content_utils.cc
++++ b/chrome/browser/android/content/content_utils.cc
+@@ -24,8 +24,8 @@ static void JNI_ContentUtils_SetUserAgentOverride(
+   constexpr char kLinuxInfoStr[] = "X11; Linux x86_64";
+   constexpr char kChromeOSInfoStr[] = "X11; CrOS x86_64 14541.0.0";
+ 
+-  bool spoof_as_chromeos = base::FeatureList::IsEnabled(
+-      blink::features::kAndroidDesktopUASpoofAsChromeOS);
++  // Never spoof Android desktop/tablet tabs as Chrome OS.
++  constexpr bool spoof_as_chromeos = false;
+   bool android_desktop_ua_platform =
+       base::FeatureList::IsEnabled(blink::features::kAndroidDesktopUAPlatform);
+ 
+diff --git a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java
+index ffa64d8ceb..0bce6d0d0e 100644
+--- a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java
++++ b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java
+@@ -32,7 +32,6 @@ import org.chromium.components.user_prefs.UserPrefs;
+ public class AutofillClientProviderUtils {
+     private static final String TAG = "AutofillClientProviderUtils";
+ 
+-    private static final String AWG_PACKAGE_NAME = "com.google.android.gms";
+     private static @Nullable Integer sAndroidAutofillFrameworkAvailabilityForTesting;
+     private static @Nullable String sAndroidAutofillServicePackageNameForTesting;
+ 
+@@ -102,9 +101,6 @@ public class AutofillClientProviderUtils {
+         if (autofillServicePackage == null) {
+             return AndroidAutofillAvailabilityStatus.UNKNOWN_ANDROID_AUTOFILL_SERVICE;
+         }
+-        if (AWG_PACKAGE_NAME.equals(autofillServicePackage)) {
+-            return AndroidAutofillAvailabilityStatus.ANDROID_AUTOFILL_SERVICE_IS_GOOGLE;
+-        }
+         // If the user explicitly chose the current Autofill Service before, use it again. The
+         // browser may default to built-in Autofill while the preferred provider is unavailable.
+         String storedPackage =
+@@ -120,10 +116,9 @@ public class AutofillClientProviderUtils {
+         if (autofillServicePackage.equals(storedPackage)) {
+             return AndroidAutofillAvailabilityStatus.AVAILABLE;
+         }
+-        // If the user used platform autofill before, keep using it — even with a new service.
+-        return prefs.getBoolean(Pref.AUTOFILL_USING_PLATFORM_AUTOFILL)
+-                ? AndroidAutofillAvailabilityStatus.AVAILABLE
+-                : AndroidAutofillAvailabilityStatus.SETTING_TURNED_OFF;
++        // Always use Android platform autofill (Google Password Manager / Samsung Pass / 3P)
++        // when an Android Autofill service is configured, including upgrades from earlier builds.
++        return AndroidAutofillAvailabilityStatus.AVAILABLE;
+     }
+ 
+     @CalledByNative
+@@ -157,9 +152,6 @@ public class AutofillClientProviderUtils {
+         if (autofillServicePackage == null) {
+             return; // No update possible.
+         }
+-        if (AWG_PACKAGE_NAME.equals(autofillServicePackage)) {
+-            return; // AWG can never be the preferred Autofill service.
+-        }
+         prefs.setString(
+                 Pref.AUTOFILL_THIRD_PARTY_PACKAGE_USED_FOR_PLATFORM_AUTOFILL,
+                 autofillServicePackage);
+diff --git a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/settings/options/AutofillOptionsMediator.java b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/settings/options/AutofillOptionsMediator.java
+index d8480028aa..e2675631c2 100644
+--- a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/settings/options/AutofillOptionsMediator.java
++++ b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/settings/options/AutofillOptionsMediator.java
+@@ -284,7 +284,7 @@ public class AutofillOptionsMediator implements ModalDialogProperties.Controller
+             case AndroidAutofillAvailabilityStatus.ANDROID_AUTOFILL_NOT_SUPPORTED:
+             case AndroidAutofillAvailabilityStatus.UNKNOWN_ANDROID_AUTOFILL_SERVICE:
+             case AndroidAutofillAvailabilityStatus.ANDROID_AUTOFILL_SERVICE_IS_GOOGLE:
+-                return true;
++                return false;
+             case AndroidAutofillAvailabilityStatus.SETTING_TURNED_OFF: // Pref may be changed!
+             case AndroidAutofillAvailabilityStatus.AVAILABLE:
+                 return false;
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+index abdd532ec4..50baddefb2 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+@@ -759,10 +759,10 @@ public class UrlBar extends AutocompleteEditText {
+         // the domain changes. We restore this behavior by mimicking the relevant part of
+         // TextView.notifyListeningManagersAfterTextChanged().
+         // https://cs.android.com/android/platform/superproject/+/5d123b67756dffcfdebdb936ab2de2b29c799321:frameworks/base/core/java/android/widget/TextView.java;l=10618;drc=master;bpv=0
+-        final AutofillManager afm = getContext().getSystemService(AutofillManager.class);
+-        if (afm != null) {
+-            afm.notifyValueChanged(this);
+-        }
++        // final AutofillManager afm = getContext().getSystemService(AutofillManager.class);
++        // if (afm != null) {
++        //     afm.notifyValueChanged(this);
++        // }
+ 
+         limitDisplayableLength();
+         // Notifies observers about text changes with rich context (e.g., whether it was an
+diff --git a/chrome/browser/webauthn/android/BUILD.gn b/chrome/browser/webauthn/android/BUILD.gn
+index af8f0ecb25..ba5ff2594a 100644
+--- a/chrome/browser/webauthn/android/BUILD.gn
++++ b/chrome/browser/webauthn/android/BUILD.gn
+@@ -12,6 +12,7 @@ android_library("java") {
+     "java/src/org/chromium/chrome/browser/webauthn/CableAuthenticatorModuleProvider.java",
+     "java/src/org/chromium/chrome/browser/webauthn/ChromeAuthenticatorConfirmationFactory.java",
+     "java/src/org/chromium/chrome/browser/webauthn/ChromeAuthenticatorFactory.java",
++    "java/src/org/chromium/chrome/browser/webauthn/CredManUiRecommenderImpl.java",
+   ]
+ 
+   deps = [
+diff --git a/chrome/browser/webauthn/android/java/src/org/chromium/chrome/browser/webauthn/CredManUiRecommenderImpl.java b/chrome/browser/webauthn/android/java/src/org/chromium/chrome/browser/webauthn/CredManUiRecommenderImpl.java
+new file mode 100644
+index 0000000000..c0be576181
+--- /dev/null
++++ b/chrome/browser/webauthn/android/java/src/org/chromium/chrome/browser/webauthn/CredManUiRecommenderImpl.java
+@@ -0,0 +1,22 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++package org.chromium.chrome.browser.webauthn;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.ServiceImpl;
++import org.chromium.components.webauthn.cred_man.CredManUiRecommender;
++
++/**
++ * Recommends Android's platform Credential Manager UI for unbranded builds so passkeys work via
++ * Google Password Manager / Samsung Pass / 3P providers without requiring a Google-signed GMS
++ * FIDO2 binding.
++ */
++@NullMarked
++@ServiceImpl(CredManUiRecommender.class)
++public class CredManUiRecommenderImpl implements CredManUiRecommender {
++    @Override
++    public boolean recommendsCustomUi() {
++        return true;
++    }
++}
+diff --git a/components/autofill/content/renderer/password_autofill_agent.cc b/components/autofill/content/renderer/password_autofill_agent.cc
+index 3dc222f007..2a2cf7bc98 100644
+--- a/components/autofill/content/renderer/password_autofill_agent.cc
++++ b/components/autofill/content/renderer/password_autofill_agent.cc
+@@ -865,8 +865,10 @@ void PasswordAutofillAgent::UpdatePasswordStateForTextChange(
+ 
+ void PasswordAutofillAgent::TrackAutofilledElement(
+     const WebFormControlElement& element) {
+-  autofill_agent_->TrackAutofilledElement(
+-      form_util::GetFieldRendererId(element));
++  if (autofill_agent_) {
++    autofill_agent_->TrackAutofilledElement(
++        form_util::GetFieldRendererId(element));
++  }
+ }
+ 
+ void PasswordAutofillAgent::FillPasswordSuggestion(
+diff --git a/components/autofill/core/common/autofill_prefs.cc b/components/autofill/core/common/autofill_prefs.cc
+index 7220f12bf6..f9c35b3380 100644
+--- a/components/autofill/core/common/autofill_prefs.cc
++++ b/components/autofill/core/common/autofill_prefs.cc
+@@ -141,7 +141,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+ #endif
+ 
+ #if BUILDFLAG(IS_ANDROID)
+-  registry->RegisterBooleanPref(kAutofillUsingPlatformAutofill, false);
++  registry->RegisterBooleanPref(kAutofillUsingPlatformAutofill, true);
+   registry->RegisterBooleanPref(kAutofillThirdPartyPasswordManagersAllowed,
+                                 true);
+   registry->RegisterStringPref(
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index 833293873f..b3a75a5b3f 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -286,10 +286,7 @@ std::string GetUnifiedPlatform() {
+   // form factor.
+   if (base::android::device_info::is_desktop() ||
+       base::android::device_info::is_xr()) {
+-    return base::FeatureList::IsEnabled(
+-               blink::features::kAndroidDesktopUASpoofAsChromeOS)
+-               ? kUnifiedPlatformChromeOSX64
+-               : "X11; Linux x86_64";
++    return "X11; Linux x86_64";
+   }
+   return "Linux; Android 10; K";
+ #elif BUILDFLAG(IS_CHROMEOS)
+@@ -607,10 +604,7 @@ std::string GetPlatformForUAMetadata() {
+     return base::FeatureList::IsEnabled(
+                blink::features::kAndroidDesktopUAPlatform)
+                ? "Android"
+-               : (base::FeatureList::IsEnabled(
+-                      blink::features::kAndroidDesktopUASpoofAsChromeOS)
+-                      ? "Chrome OS"
+-                      : "Linux");
++               : "Linux";
+   }
+ #endif
+ 
+diff --git a/components/feed/core/shared_prefs/pref_names.cc b/components/feed/core/shared_prefs/pref_names.cc
+index 50f880e715..c80632a001 100644
+--- a/components/feed/core/shared_prefs/pref_names.cc
++++ b/components/feed/core/shared_prefs/pref_names.cc
+@@ -24,9 +24,9 @@ const char kArticlesListVisible[] = "ntp_snippets.list_visible";
+ const char kEnableSnippetsByDse[] = "ntp_snippets_by_dse.enable";
+ 
+ void RegisterFeedSharedProfilePrefs(PrefRegistrySimple* registry) {
+-  registry->RegisterBooleanPref(kEnableSnippets, true);
+-  registry->RegisterBooleanPref(kArticlesListVisible, true);
+-  registry->RegisterBooleanPref(kEnableSnippetsByDse, true);
++  registry->RegisterBooleanPref(kEnableSnippets, false);
++  registry->RegisterBooleanPref(kArticlesListVisible, false);
++  registry->RegisterBooleanPref(kEnableSnippetsByDse, false);
+ }
+ 
+ }  // namespace prefs
+diff --git a/components/feed/feed_feature_list.cc b/components/feed/feed_feature_list.cc
+index 556a5f64cc..bcab590ba6 100644
+--- a/components/feed/feed_feature_list.cc
++++ b/components/feed/feed_feature_list.cc
+@@ -17,7 +17,7 @@ namespace feed {
+ // InterestFeedV2 takes precedence over InterestFeedContentSuggestions.
+ // InterestFeedV2 is cached in ChromeCachedFlags. If the default value here is
+ // changed, please update the cached one's default value in CachedFeatureFlags.
+-BASE_FEATURE(kInterestFeedV2, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kInterestFeedV2, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kDiscoFeedEndpoint, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kXsurfaceMetricsReporting, base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/components/password_manager/core/browser/password_manager.cc b/components/password_manager/core/browser/password_manager.cc
+index 30290f0ade..7725249885 100644
+--- a/components/password_manager/core/browser/password_manager.cc
++++ b/components/password_manager/core/browser/password_manager.cc
+@@ -590,8 +590,8 @@ void PasswordManager::RegisterProfilePrefs(
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterBooleanPref(prefs::kPasswordsPrefWithNewLabelUsed, false);
+ #if BUILDFLAG(IS_ANDROID)
+-  registry->RegisterBooleanPref(prefs::kOfferToSavePasswordsEnabledGMS, true);
+-  registry->RegisterBooleanPref(prefs::kAutoSignInEnabledGMS, true);
++  registry->RegisterBooleanPref(prefs::kOfferToSavePasswordsEnabledGMS, false);
++  registry->RegisterBooleanPref(prefs::kAutoSignInEnabledGMS, false);
+   registry->RegisterStringPref(prefs::kUPMErrorUIShownTimestamp, "0");
+   registry->RegisterIntegerPref(
+       prefs::kPasswordGenerationBottomSheetDismissCount, 0);
+diff --git a/components/sync/service/sync_service_impl.cc b/components/sync/service/sync_service_impl.cc
+index 1be14eb436..a09e9ad479 100644
+--- a/components/sync/service/sync_service_impl.cc
++++ b/components/sync/service/sync_service_impl.cc
+@@ -930,9 +930,15 @@ SyncService::UserActionableError SyncServiceImpl::GetUserActionableError()
+     return UserActionableError::kNeedsPassphrase;
+   }
+   if (user_settings_->IsTrustedVaultKeyRequiredForPreferredDataTypes()) {
++#if BUILDFLAG(IS_ANDROID)
++    if (user_settings_->IsEncryptEverythingEnabled()) {
++      return UserActionableError::kNeedsTrustedVaultKeyForEverything;
++    }
++#else
+     return user_settings_->IsEncryptEverythingEnabled()
+                ? UserActionableError::kNeedsTrustedVaultKeyForEverything
+                : UserActionableError::kNeedsTrustedVaultKeyForPasswords;
++#endif
+   }
+ #if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+   if (passkeys_locked_ && GetActiveDataTypes().Has(WEBAUTHN_CREDENTIAL)) {
+@@ -940,20 +946,20 @@ SyncService::UserActionableError SyncServiceImpl::GetUserActionableError()
+   }
+ #endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+   if (user_settings_->IsTrustedVaultRecoverabilityDegraded()) {
++#if BUILDFLAG(IS_ANDROID)
++    if (user_settings_->IsEncryptEverythingEnabled()) {
++      return UserActionableError::
++          kTrustedVaultRecoverabilityDegradedForEverything;
++    }
++#else
+     return user_settings_->IsEncryptEverythingEnabled()
+                ? UserActionableError::
+                      kTrustedVaultRecoverabilityDegradedForEverything
+                : UserActionableError::
+                      kTrustedVaultRecoverabilityDegradedForPasswords;
++#endif
+   }
+ 
+-#if BUILDFLAG(IS_ANDROID)
+-  if (user_settings_->GetSelectedTypes().Has(UserSelectableType::kPasswords) &&
+-      password_manager::IsGmsCoreUpdateRequired()) {
+-    return UserActionableError::kNeedsUPMBackendUpgrade;
+-  }
+-#endif  // BUILDFLAG(IS_ANDROID)
+-
+   // This error should ideally be the last one to be checked. Any new identity
+   // errors should be handled before this.
+   const DataTypeStatusTable::TypeErrorMap data_type_errors =
+diff --git a/components/sync/service/sync_user_settings_impl.cc b/components/sync/service/sync_user_settings_impl.cc
+index 98febb8531..ba45ee8fd6 100644
+--- a/components/sync/service/sync_user_settings_impl.cc
++++ b/components/sync/service/sync_user_settings_impl.cc
+@@ -214,6 +214,9 @@ UserSelectableTypeSet SyncUserSettingsImpl::GetRegisteredSelectableTypes()
+       registered_types.Put(type);
+     }
+   }
++#if BUILDFLAG(IS_ANDROID)
++  registered_types.Remove(UserSelectableType::kPasswords);
++#endif
+   return registered_types;
+ }
+ 
+diff --git a/components/webauthn/android/java/src/org/chromium/components/webauthn/AuthenticatorImpl.java b/components/webauthn/android/java/src/org/chromium/components/webauthn/AuthenticatorImpl.java
+index 6b16b28446..1ce1e21f52 100644
+--- a/components/webauthn/android/java/src/org/chromium/components/webauthn/AuthenticatorImpl.java
++++ b/components/webauthn/android/java/src/org/chromium/components/webauthn/AuthenticatorImpl.java
+@@ -361,6 +361,9 @@ public final class AuthenticatorImpl implements Authenticator, AuthenticationCon
+     }
+ 
+     private boolean couldSupportConditionalMediation() {
++        if (canUseCredManWithoutGms() && isChrome(mWebContents)) {
++            return true;
++        }
+         return GmsCoreUtils.isWebauthnSupported() && isChrome(mWebContents);
+     }
+ 
+@@ -370,6 +373,9 @@ public final class AuthenticatorImpl implements Authenticator, AuthenticationCon
+      * Android Credential Manager or a GMSCore that can respond via ResultReceiver.
+      */
+     private boolean hasCredentialBackend() {
++        if (canUseCredManWithoutGms()) {
++            return true;
++        }
+         if (isChrome(mWebContents)) {
+             return GmsCoreUtils.isWebauthnSupported();
+         }
+@@ -377,6 +383,16 @@ public final class AuthenticatorImpl implements Authenticator, AuthenticationCon
+                 || CredManSupportProvider.getCredManSupportForWebView() != CredManSupport.DISABLED;
+     }
+ 
++    private boolean canUseCredManWithoutGms() {
++        if (!CredManSupportProvider.isGmsIndependentCredManVersion()) {
++            return false;
++        }
++        if (isChrome(mWebContents)) {
++            return CredManSupportProvider.getCredManSupport() != CredManSupport.DISABLED;
++        }
++        return CredManSupportProvider.getCredManSupportForWebView() != CredManSupport.DISABLED;
++    }
++
+     @Override
+     public void isUserVerifyingPlatformAuthenticatorAvailable(
+             final IsUserVerifyingPlatformAuthenticatorAvailable_Response callback) {
+diff --git a/components/webauthn/android/java/src/org/chromium/components/webauthn/Fido2CredentialRequest.java b/components/webauthn/android/java/src/org/chromium/components/webauthn/Fido2CredentialRequest.java
+index ee0d918bf2..01d0deaf9b 100644
+--- a/components/webauthn/android/java/src/org/chromium/components/webauthn/Fido2CredentialRequest.java
++++ b/components/webauthn/android/java/src/org/chromium/components/webauthn/Fido2CredentialRequest.java
+@@ -329,10 +329,6 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
+             @Nullable PaymentOptions paymentOptions,
+             boolean isCrossOrigin) {
+         log(TAG, "continueMakeCredentialRequestAfterRpIdValidation");
+-        final boolean rkDiscouraged =
+-                options.authenticatorSelection == null
+-                        || options.authenticatorSelection.residentKey
+-                                == ResidentKeyRequirement.DISCOURAGED;
+         mEchoCredProps = options.credProps;
+ 
+         byte[] clientDataHash = null;
+@@ -440,8 +436,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
+         //
+         // Payments requests are also routed to Play Services since we haven't
+         // defined how SPC works in CredMan yet.
+-        if (!rkDiscouraged
+-                && !options.isPaymentCredentialCreation
++        if (!options.isPaymentCredentialCreation
+                 && getBarrierMode() == Barrier.Mode.ONLY_CRED_MAN) {
+             int result =
+                     mCredManHelper.startMakeRequest(
+@@ -788,7 +783,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
+                         mBarrier,
+                         this::stopImmediateTimer,
+                         /* ignoreGpm= */ false);
+-            } else if (hasAllowCredentials && mPlayServicesAvailable) {
++            } else if (hasAllowCredentials && mPlayServicesAvailable && is(mAuthenticationContextProvider.getWebContents(), WebauthnMode.CHROME)) {
+                 // If the allowlist contains non-discoverable credentials then
+                 // the request needs to be routed directly to Play Services.
+                 if (is(mAuthenticationContextProvider.getWebContents(), WebauthnMode.CHROME)) {
+diff --git a/components/webauthn/android/java/src/org/chromium/components/webauthn/cred_man/CredManSupportProvider.java b/components/webauthn/android/java/src/org/chromium/components/webauthn/cred_man/CredManSupportProvider.java
+index 7c34e180e7..b04a595bf0 100644
+--- a/components/webauthn/android/java/src/org/chromium/components/webauthn/cred_man/CredManSupportProvider.java
++++ b/components/webauthn/android/java/src/org/chromium/components/webauthn/cred_man/CredManSupportProvider.java
+@@ -53,6 +53,10 @@ public class CredManSupportProvider {
+                 });
+     }
+ 
++    public static boolean isGmsIndependentCredManVersion() {
++        return getAndroidVersion() >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
++    }
++
+     @CalledByNative
+     public static @CredManSupport int getCredManSupport() {
+         if (sCredManSupport != CredManSupport.NOT_EVALUATED) {
+@@ -66,7 +70,7 @@ public class CredManSupportProvider {
+             log(TAG, "Disabled because of Android version.");
+             return sCredManSupport;
+         }
+-        if (notSkippedBecauseInTests() && hasOldGmsVersion()) {
++        if (!isGmsIndependentCredManVersion() && notSkippedBecauseInTests() && hasOldGmsVersion()) {
+             sCredManSupport = CredManSupport.DISABLED;
+             log(TAG, "Disabled because of old GMS version.");
+             return sCredManSupport;

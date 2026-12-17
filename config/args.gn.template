@@ -1,0 +1,25 @@
+# Cobalt arm64 GN build configuration template
+# Copy to <chromium_src>/out/arm64/args.gn and configure signing keys locally.
+# NEVER commit a populated args.gn containing keystore passwords.
+
+target_os = "android"
+target_cpu = "arm64"
+is_debug = false
+is_official_build = false
+is_chrome_branded = false
+dcheck_always_on = false
+debuggable_apks = true
+symbol_level = 0
+blink_symbol_level = 0
+is_component_build = false
+use_thin_lto = false
+proprietary_codecs = false
+treat_warnings_as_errors = false
+is_desktop_android = true
+
+chrome_public_manifest_package = "fr.xinolab.cobalt"
+
+# Optional: configure your local release signing keystore
+# android_keystore_path = "/path/to/cobalt-release.keystore"
+# android_keystore_name = "cobalt"
+# android_keystore_password = "REPLACE_WITH_LOCAL_SECRET"

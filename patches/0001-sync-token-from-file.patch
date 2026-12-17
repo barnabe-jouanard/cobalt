@@ -1,0 +1,286 @@
+diff --git a/components/sync/service/sync_auth_manager.cc b/components/sync/service/sync_auth_manager.cc
+index 801ac90d77..dee9462a40 100644
+--- a/components/sync/service/sync_auth_manager.cc
++++ b/components/sync/service/sync_auth_manager.cc
+@@ -9,7 +9,20 @@
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
++#include "base/logging.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_ANDROID)
++#include "base/base_paths_android.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/json/json_reader.h"
++#include "base/path_service.h"
++#include "base/strings/string_util.h"
++#include "base/task/task_traits.h"
++#include "base/task/thread_pool.h"
++#include "base/values.h"
++#endif
+ #include "components/signin/public/base/oauth_consumer_id.h"
+ #include "components/signin/public/identity_manager/access_token_fetcher.h"
+ #include "components/signin/public/identity_manager/access_token_info.h"
+@@ -53,6 +66,71 @@ constexpr net::BackoffEntry::Policy
+         false,
+ };
+ 
++#if BUILDFLAG(IS_ANDROID)
++std::optional<signin::AccessTokenInfo> ReadSyncTokenFileOnWorker(
++    base::FilePath token_path) {
++  if (token_path.empty()) {
++    return std::nullopt;
++  }
++  // When self-refreshing sync-master.json is present, delegate to
++  // IdentityManager -> LocalAccountManagerDelegate so tokens refresh
++  // automatically via android.clients.google.com/auth on expiry and 401.
++  base::FilePath master_path = token_path.DirName().AppendASCII("sync-master.json");
++  if (base::PathExists(master_path)) {
++    LOG(WARNING) << "SyncAuthManager [v0.5-selfsync]: sync-master.json present; "
++                    "delegating token fetch to LocalAccountManagerDelegate";
++    return std::nullopt;
++  }
++  std::string contents;
++  if (!base::ReadFileToStringWithMaxSize(token_path, &contents, 64 * 1024)) {
++    return std::nullopt;
++  }
++  std::optional<base::DictValue> dict = base::JSONReader::ReadDict(contents, 0);
++  if (!dict) {
++    return std::nullopt;
++  }
++  const std::string* raw_token = dict->FindString("token");
++  if (!raw_token || raw_token->empty()) {
++    raw_token = dict->FindString("access_token");
++  }
++  if (!raw_token) {
++    return std::nullopt;
++  }
++  std::string token;
++  base::TrimWhitespaceASCII(*raw_token, base::TRIM_ALL, &token);
++  if (token.empty()) {
++    return std::nullopt;
++  }
++
++  base::Time expiration_time = base::Time::Now() + base::Minutes(50);
++  bool parsed_expiry = false;
++  for (const char* key : {"expiry_epoch_seconds", "expiry", "exp"}) {
++    if (std::optional<double> v = dict->FindDouble(key)) {
++      double secs = (*v > 1e12) ? (*v / 1000.0) : *v;
++      expiration_time = base::Time::FromSecondsSinceUnixEpoch(secs);
++      parsed_expiry = true;
++      break;
++    }
++    if (const std::string* s = dict->FindString(key)) {
++      base::Time parsed;
++      if (base::Time::FromUTCString(s->c_str(), &parsed)) {
++        expiration_time = parsed;
++        parsed_expiry = true;
++        break;
++      }
++    }
++  }
++  if (!parsed_expiry) {
++    if (std::optional<double> rel = dict->FindDouble("expires_in")) {
++      expiration_time = base::Time::Now() + base::Seconds(*rel);
++    }
++  }
++
++  return signin::AccessTokenInfo(std::move(token), expiration_time,
++                                 /*id_token=*/std::string());
++}
++#endif  // BUILDFLAG(IS_ANDROID)
++
+ SyncAccountInfo DetermineAccountToUse(
+     const signin::IdentityManager* identity_manager) {
+   // TODO(crbug.com/40246339): During signout, it can happen that the primary
+@@ -273,7 +351,7 @@ void SyncAuthManager::ConnectionOpened() {
+   // At this point, we must not already have an access token or an attempt to
+   // get one.
+   DCHECK(access_token_info_.token.empty());
+-  DCHECK(!ongoing_access_token_fetch_);
++  DCHECK(!IsAccessTokenFetchInProgress());
+   DCHECK(!request_access_token_retry_timer_.IsRunning());
+ 
+   RequestAccessTokenNow();
+@@ -288,6 +366,7 @@ void SyncAuthManager::ConnectionStatusChanged(ConnectionStatus status) {
+ 
+   switch (status) {
+     case CONNECTION_AUTH_ERROR:
++      LOG(WARNING) << "SyncAuthManager: CONNECTION_AUTH_ERROR";
+       // Sync server returned error indicating that access token is invalid. It
+       // could be either expired or access is revoked. Let's request another
+       // access token and if access is revoked then request for token will fail
+@@ -306,7 +385,7 @@ void SyncAuthManager::ConnectionStatusChanged(ConnectionStatus status) {
+       // error until GAIA succeeds at sending a new token, and we won't request
+       // a new token unless sync reports a token failure. But to be safe, don't
+       // schedule request if this happens.
+-      if (ongoing_access_token_fetch_) {
++      if (IsAccessTokenFetchInProgress()) {
+         // A request is already in flight; nothing further needs to be done at
+         // this point.
+         DCHECK(access_token_info_.token.empty());
+@@ -362,13 +441,14 @@ void SyncAuthManager::ClearAccessTokenAndRequest() {
+   access_token_info_ = signin::AccessTokenInfo();
+   request_access_token_retry_timer_.Stop();
+   ongoing_access_token_fetch_.reset();
++  token_file_fetch_in_progress_ = false;
+   weak_ptr_factory_.InvalidateWeakPtrs();
+   NotifyAccessTokenCallbacks(signin::AccessTokenInfo());
+ }
+ 
+ void SyncAuthManager::ScheduleAccessTokenRequest() {
+   DCHECK(access_token_info_.token.empty());
+-  DCHECK(!ongoing_access_token_fetch_);
++  DCHECK(!IsAccessTokenFetchInProgress());
+   DCHECK(!request_access_token_retry_timer_.IsRunning());
+ 
+   request_access_token_retry_timer_.Start(
+@@ -446,7 +526,7 @@ void SyncAuthManager::OnRefreshTokenUpdatedForAccount(
+     // If we already have an access token or previously failed to retrieve one
+     // (and hence the retry timer is running), then request a fresh access token
+     // now. This will also drop the current access token.
+-    DCHECK(!ongoing_access_token_fetch_);
++    DCHECK(!IsAccessTokenFetchInProgress());
+     RequestAccessTokenNow();
+   }
+ }
+@@ -554,12 +634,16 @@ void SyncAuthManager::AccountManagednessDetermined() {
+   delegate_->SyncAuthAccountStateChanged();
+ }
+ 
++bool SyncAuthManager::IsAccessTokenFetchInProgress() const {
++  return ongoing_access_token_fetch_ != nullptr || token_file_fetch_in_progress_;
++}
++
+ void SyncAuthManager::RequestAccessTokenNow() {
+   DCHECK(registered_for_auth_notifications_);
+   DCHECK(connection_open_);
+ 
+   // Only one active request at a time.
+-  if (ongoing_access_token_fetch_) {
++  if (IsAccessTokenFetchInProgress()) {
+     DCHECK(access_token_info_.token.empty());
+     DCHECK(!request_access_token_retry_timer_.IsRunning());
+     return;
+@@ -578,6 +662,50 @@ void SyncAuthManager::RequestAccessTokenNow() {
+   // Finally, kick off a new access token fetch.
+   partial_token_status_.token_request_time = base::Time::Now();
+   partial_token_status_.token_response_time = base::Time();
++#if BUILDFLAG(IS_ANDROID)
++  token_file_fetch_in_progress_ = true;
++  base::FilePath token_path;
++  base::FilePath data_dir;
++  if (base::PathService::Get(base::DIR_ANDROID_APP_DATA, &data_dir)) {
++    token_path = data_dir.DirName().Append("files").Append("sync-token.json");
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      base::BindOnce(&ReadSyncTokenFileOnWorker, std::move(token_path)),
++      base::BindOnce(&SyncAuthManager::OnTokenFileRead,
++                     weak_ptr_factory_.GetWeakPtr()));
++#else
++  ongoing_access_token_fetch_ =
++      identity_manager_->CreateAccessTokenFetcherForAccount(
++          sync_account_.Get().account_info.account_id,
++          signin::OAuthConsumerId::kSync,
++          base::BindOnce(&SyncAuthManager::AccessTokenFetched,
++                         base::Unretained(this)),
++          signin::AccessTokenFetcher::Mode::kWaitUntilRefreshTokenAvailable);
++#endif
++}
++
++#if BUILDFLAG(IS_ANDROID)
++void SyncAuthManager::OnTokenFileRead(
++    std::optional<signin::AccessTokenInfo> file_token) {
++  if (!token_file_fetch_in_progress_) {
++    return;
++  }
++  token_file_fetch_in_progress_ = false;
++  DCHECK(registered_for_auth_notifications_);
++  DCHECK(connection_open_);
++  DCHECK(!ongoing_access_token_fetch_);
++  DCHECK(!request_access_token_retry_timer_.IsRunning());
++
++  if (file_token.has_value() && !file_token->token.empty()) {
++    LOG(WARNING) << "SyncAuthManager: loaded token from sync-token.json (len="
++                 << file_token->token.size() << ")";
++    CompleteAccessTokenFetch(GoogleServiceAuthError::AuthErrorNone(),
++                             std::move(*file_token));
++    return;
++  }
++
++  LOG(WARNING) << "SyncAuthManager: sync-token.json unavailable; falling back to IdentityManager";
+   ongoing_access_token_fetch_ =
+       identity_manager_->CreateAccessTokenFetcherForAccount(
+           sync_account_.Get().account_info.account_id,
+@@ -586,14 +714,21 @@ void SyncAuthManager::RequestAccessTokenNow() {
+                          base::Unretained(this)),
+           signin::AccessTokenFetcher::Mode::kWaitUntilRefreshTokenAvailable);
+ }
++#endif  // BUILDFLAG(IS_ANDROID)
+ 
+ void SyncAuthManager::AccessTokenFetched(
+     GoogleServiceAuthError error,
+     signin::AccessTokenInfo access_token_info) {
+   DCHECK(registered_for_auth_notifications_);
+-
+   DCHECK(ongoing_access_token_fetch_);
+   ongoing_access_token_fetch_.reset();
++  CompleteAccessTokenFetch(std::move(error), std::move(access_token_info));
++}
++
++void SyncAuthManager::CompleteAccessTokenFetch(
++    GoogleServiceAuthError error,
++    signin::AccessTokenInfo access_token_info) {
++  DCHECK(registered_for_auth_notifications_);
+   DCHECK(!request_access_token_retry_timer_.IsRunning());
+ 
+   // Retry without backoff when the request is canceled for the first time. For
+diff --git a/components/sync/service/sync_auth_manager.h b/components/sync/service/sync_auth_manager.h
+index 5cef411ee2..ecf332f9ad 100644
+--- a/components/sync/service/sync_auth_manager.h
++++ b/components/sync/service/sync_auth_manager.h
+@@ -6,9 +6,12 @@
+ #define COMPONENTS_SYNC_SERVICE_SYNC_AUTH_MANAGER_H_
+ 
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
++#include "build/build_config.h"
++
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -215,10 +218,19 @@ class SyncAuthManager : public signin::IdentityManager::Observer {
+   // we currently have is invalidated.
+   void RequestAccessTokenNow();
+ 
++  bool IsAccessTokenFetchInProgress() const;
++
++#if BUILDFLAG(IS_ANDROID)
++  void OnTokenFileRead(std::optional<signin::AccessTokenInfo> file_token);
++#endif
++
+   // Callback for `ongoing_access_token_fetch_`.
+   void AccessTokenFetched(GoogleServiceAuthError error,
+                           signin::AccessTokenInfo access_token_info);
+ 
++  void CompleteAccessTokenFetch(GoogleServiceAuthError error,
++                                signin::AccessTokenInfo access_token_info);
++
+   void SetLastAuthError(const GoogleServiceAuthError& error);
+ 
+   void NotifyAccessTokenCallbacks(const signin::AccessTokenInfo& token);
+@@ -258,6 +270,8 @@ class SyncAuthManager : public signin::IdentityManager::Observer {
+   // ongoing.
+   std::unique_ptr<signin::AccessTokenFetcher> ongoing_access_token_fetch_;
+ 
++  bool token_file_fetch_in_progress_ = false;
++
+   // If `RequestAccessTokenNow()` fails with transient error then retry
+   // requesting access token with exponential backoff.
+   base::OneShotTimer request_access_token_retry_timer_;

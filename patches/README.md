@@ -1,0 +1,11 @@
+# Cobalt Patch Series
+
+Ordered patches applied on top of Chromium `159.0.8154.33` (`ab2e5d8ad16ca47ad4361c9517225f1ac884d255`).
+
+| Patch | Purpose |
+| --- | --- |
+| `0001-sync-token-from-file.patch` | Sync token bootstrap & delegation to on-device `sync-master.json` in `SyncAuthManager`. |
+| `0002-primary-account-without-gms.patch` | GMS-free primary account & self-refreshing Sync (`GpsOAuthClient`, `LocalAccountManagerDelegate`, isolated `:local_signin` `LocalGoogleSignInActivity`), Settings sign-in wiring, and disabled Android Mirror consistency so web Google Sign-In works cleanly. |
+| `0003-android-extensions.patch` | Full Android extensions support (MV2 + MV3, Chrome Web Store auto-Desktop-Site, off-store CRX, phone toolbar/popups, responsive `chrome://extensions`), adapted from `jqssun/android-titanium-browser`. |
+| `0004-android-autofill-and-credman.patch` | Android Autofill / Google Password Manager enablement, CredMan wiring, stripped built-in GMS password UI/sync prompts, stripped broken NTP Discover card, Google Discover/News/Gmail Custom Tab promotion, and removal of `CrOS` User-Agent spoofing. |
+| `0005-cobalt-branding.patch` | Launcher, widget, and Custom Tab `"Running in Cobalt"` application branding strings (`channel_constants.xml`). |
