@@ -1,5 +1,5 @@
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java b/chrome/android/java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java
-index d4da611bc9..b8f7266175 100644
+index d4da611bc9..430be9a35f 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java
 @@ -13,6 +13,8 @@ import android.app.ActivityManager.RecentTaskInfo;
@@ -11,39 +11,97 @@ index d4da611bc9..b8f7266175 100644
  import android.text.TextUtils;
  
  import androidx.annotation.IntDef;
-@@ -115,8 +117,58 @@ public class LaunchIntentDispatcher {
+@@ -115,8 +117,116 @@ public class LaunchIntentDispatcher {
      /**
       * Dispatches the intent to CustomTabActivity if the itent is a valid CustomTabActivity intent.
       */
 +    private static boolean isGoogleFeedSender(@Nullable String pkg) {
++        if (pkg == null) return false;
 +        return "com.google.android.googlequicksearchbox".equals(pkg)
-+                || "com.google.android.apps.magazines".equals(pkg);
++                || "com.google.android.apps.magazines".equals(pkg)
++                || pkg.startsWith("com.google.android.apps.search.");
 +    }
 +
-+    private @Nullable String detectGoogleFeedSender() {
++    private static boolean isGoogleWebReferrer(@Nullable Uri ref) {
++        if (ref == null) return false;
++        String scheme = ref.getScheme();
++        if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return false;
++        String host = ref.getHost();
++        if (host == null) return false;
++        String low = host.toLowerCase(java.util.Locale.ROOT);
++        return low.equals("www.google.com")
++                || low.equals("google.com")
++                || low.startsWith("www.google.")
++                || low.startsWith("search.google.");
++    }
++
++    private static @Nullable String senderFromUri(@Nullable Uri ref) {
++        if (ref == null) return null;
++        if ("android-app".equals(ref.getScheme())) {
++            String host = ref.getHost();
++            if (isGoogleFeedSender(host)) return host;
++        }
++        return null;
++    }
++
++    private @Nullable Uri getIntentReferrerUri() {
++        Uri extraRef = IntentUtils.safeGetParcelableExtra(mIntent, Intent.EXTRA_REFERRER);
++        if (extraRef != null) return extraRef;
++        String refName = IntentUtils.safeGetStringExtra(mIntent, Intent.EXTRA_REFERRER_NAME);
++        if (refName != null && !refName.isEmpty()) return Uri.parse(refName);
++        return mActivity.getReferrer();
++    }
++
++    private @Nullable String detectGoogleFeedSender(boolean hadOptOut) {
 +        String launchedFrom = getCallingPackageIdentitySharing();
 +        if (isGoogleFeedSender(launchedFrom)) return launchedFrom;
 +        String calling = mActivity.getCallingPackage();
 +        if (isGoogleFeedSender(calling)) return calling;
-+        Uri ref = mActivity.getReferrer();
-+        if (ref != null && "android-app".equals(ref.getScheme())) {
-+            String host = ref.getHost();
-+            if (isGoogleFeedSender(host)) return host;
-+        }
++        String extraLaunched =
++                IntentUtils.safeGetStringExtra(mIntent, IntentHandler.EXTRA_LAUNCHED_FROM_PACKAGE);
++        if (isGoogleFeedSender(extraLaunched)) return extraLaunched;
++        String extraCalling =
++                IntentUtils.safeGetStringExtra(mIntent, IntentHandler.EXTRA_CALLING_ACTIVITY_PACKAGE);
++        if (isGoogleFeedSender(extraCalling)) return extraCalling;
++        String fromActRef = senderFromUri(mActivity.getReferrer());
++        if (fromActRef != null) return fromActRef;
++        Uri intentRef = getIntentReferrerUri();
++        String fromIntentRef = senderFromUri(intentRef);
++        if (fromIntentRef != null) return fromIntentRef;
 +        String appId = IntentUtils.safeGetStringExtra(mIntent, Browser.EXTRA_APPLICATION_ID);
 +        if (isGoogleFeedSender(appId)) return appId;
++        if (hadOptOut && (isGoogleWebReferrer(intentRef) || isGoogleWebReferrer(mActivity.getReferrer()))) {
++            return "google-search-ref:" + String.valueOf(intentRef);
++        }
 +        return null;
 +    }
 +
 +    private void maybePromoteGoogleFeedToCustomTab() {
 +        if (!Intent.ACTION_VIEW.equals(mIntent.getAction())) return;
 +        if (IntentHandler.wasIntentSenderChrome(mIntent)) return;
++        if (IntentHandler.willLaunchIncognitoCustomTab(mIntent)) return;
 +        String url = IntentHandler.getUrlFromIntent(mIntent);
 +        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) return;
-+        String sender = detectGoogleFeedSender();
-+        if (sender == null) return;
-+
 +        boolean hadOptOut = CustomTabsIntent.shouldAlwaysUseBrowserUI(mIntent);
++        String sender = detectGoogleFeedSender(hadOptOut);
++        if (sender == null) {
++            if (hadOptOut) {
++                Bundle extras = mIntent.getExtras();
++                Log.w(
++                        TAG,
++                        "Unpromoted opt-out VIEW intent: launchedFrom=%s calling=%s actRef=%s"
++                                + " extRef=%s appId=%s flags=0x%x extras=%s",
++                        getCallingPackageIdentitySharing(),
++                        mActivity.getCallingPackage(),
++                        mActivity.getReferrer(),
++                        getIntentReferrerUri(),
++                        IntentUtils.safeGetStringExtra(mIntent, Browser.EXTRA_APPLICATION_ID),
++                        mIntent.getFlags(),
++                        extras != null ? extras.keySet() : "null");
++            }
++            return;
++        }
++
 +        boolean hadSession = mIntent.hasExtra(CustomTabsIntent.EXTRA_SESSION);
 +        IntentUtils.safeRemoveExtra(mIntent, "android.support.customtabs.extra.user_opt_out");
 +        IntentUtils.safeRemoveExtra(
@@ -56,7 +114,7 @@ index d4da611bc9..b8f7266175 100644
 +        }
 +        Log.w(
 +                TAG,
-+                "Promoting Google feed intent from %s to CustomTabActivity (hadSession=%b,"
++                "Promoting Google feed/search intent from %s to CustomTabActivity (hadSession=%b,"
 +                        + " hadOptOut=%b, afterOptOut=%b)",
 +                sender,
 +                hadSession,
