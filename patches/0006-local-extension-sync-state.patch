@@ -1,0 +1,104 @@
+diff --git a/chrome/browser/extensions/sync/extension_sync_service.cc b/chrome/browser/extensions/sync/extension_sync_service.cc
+index 4f3091efb0..c483b4094b 100644
+--- a/chrome/browser/extensions/sync/extension_sync_service.cc
++++ b/chrome/browser/extensions/sync/extension_sync_service.cc
+@@ -248,7 +248,9 @@ ExtensionSyncService::MergeDataAndStartSyncing(
+   // we couldn't safely clear the flag. So just send out everything and let the
+   // sync client handle no-op changes.
+   std::vector<ExtensionSyncData> data_list = GetLocalSyncDataList(type);
++#if !BUILDFLAG(IS_ANDROID)
+   bundle->PushSyncDataMap(ToSyncerSyncDataMap(data_list));
++#endif
+ 
+   for (const ExtensionSyncData& data : data_list) {
+     ExtensionPrefs::Get(profile_)->SetNeedsSync(data.id(), false);
+@@ -329,6 +331,11 @@ ExtensionSyncData ExtensionSyncService::CreateSyncData(
+       extension_prefs->GetRawDisableReasons(passkey, id);
+   base::flat_set<int> syncable_disable_reasons =
+       GetSyncableDisableReasons(current_disable_reasons);
++#if BUILDFLAG(IS_ANDROID)
++  // Keep enable/disable toggles strictly local per device on Android.
++  syncable_disable_reasons.erase(
++      extensions::disable_reason::DISABLE_USER_ACTION);
++#endif
+ 
+   // Note that we're ignoring the enabled state during ApplySyncData (we
+   // check for the existence of disable reasons instead), we're just setting
+@@ -542,6 +549,14 @@ void ExtensionSyncService::ApplySyncData(
+     disable_reasons.insert(extensions::disable_reason::DISABLE_REMOTE_INSTALL);
+   }
+ 
++#if BUILDFLAG(IS_ANDROID)
++  // On Android (Cobalt), keep extension enable/disable state strictly local so
++  // disabling heavy extensions on mobile never affects desktop Chrome and vice
++  // versa. Newly synced extensions arrive disabled until opted in locally.
++  if (state == NOT_INSTALLED) {
++    disable_reasons.insert(extensions::disable_reason::DISABLE_USER_ACTION);
++  }
++#else
+   // Add/remove disable reasons based on the incoming sync data.
+   const base::flat_set<int> incoming_disable_reasons =
+       extension_sync_data.disable_reasons();
+@@ -572,6 +587,7 @@ void ExtensionSyncService::ApplySyncData(
+     disable_reasons = base::STLSetUnion<base::flat_set<int>>(
+         disable_reasons, cleaned_incoming_disable_reasons_set);
+   }
++#endif
+ 
+   // Update the withheld permissions state if kExtensionInstallSiteAccessOptions
+   // is enabled, `withhold_permissions` is present in the incoming sync data,
+@@ -636,6 +652,11 @@ void ExtensionSyncService::ApplySyncData(
+   bool should_be_enabled = disable_reasons.empty();
+   bool reenable_after_update = false;
+   auto* extension_registrar = extensions::ExtensionRegistrar::Get(profile_);
++#if BUILDFLAG(IS_ANDROID)
++  if (state == NOT_INSTALLED) {
++    extension_prefs->ReplaceRawDisableReasons(passkey, id, disable_reasons);
++  }
++#else
+   if (should_be_enabled && !extension_registrar->IsExtensionEnabled(id)) {
+     if (extension) {
+       // Only grant permissions if the sync data explicitly sets the disable
+@@ -687,6 +708,7 @@ void ExtensionSyncService::ApplySyncData(
+       extension_prefs->ReplaceRawDisableReasons(passkey, id, disable_reasons);
+     }
+   }
++#endif
+ 
+   // Update the incognito flag.
+   extensions::util::SetIsIncognitoEnabledForSync(
+@@ -869,7 +891,13 @@ void ExtensionSyncService::OnExtensionInstalled(
+         ->SetAccountExtensionTypeOnExtensionInstalled(*extension);
+   }
+ 
++#if BUILDFLAG(IS_ANDROID)
++  if (!is_update) {
++    SyncExtensionChangeIfNeeded(*extension);
++  }
++#else
+   SyncExtensionChangeIfNeeded(*extension);
++#endif
+ }
+ 
+ void ExtensionSyncService::OnExtensionLoaded(
+@@ -920,6 +948,10 @@ void ExtensionSyncService::OnExtensionUninstalled(
+ void ExtensionSyncService::OnExtensionDisableReasonsChanged(
+     const std::string& extension_id,
+     extensions::DisableReasonSet disabled_reasons) {
++#if BUILDFLAG(IS_ANDROID)
++  // Keep enable/disable state strictly local to Cobalt on Android.
++  return;
++#endif
+   ExtensionRegistry* registry = ExtensionRegistry::Get(profile_);
+   const Extension* extension = registry->GetInstalledExtension(extension_id);
+   // We can get pref change notifications for extensions that aren't installed
+@@ -941,6 +973,9 @@ void ExtensionSyncService::OnExtensionDisableReasonsChanged(
+ 
+ void ExtensionSyncService::OnExtensionWithholdingPermissionsChanged(
+     const extensions::ExtensionId& extension_id) {
++#if BUILDFLAG(IS_ANDROID)
++  return;
++#endif
+   if (!base::FeatureList::IsEnabled(
+           extensions_features::kExtensionInstallSiteAccessOptions)) {
+     return;
