@@ -1,0 +1,731 @@
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index d93b36d800..eb77c59984 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1089,6 +1089,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/settings/SettingsContainmentHelper.java",
+ 
+   # LINT.IfChange(MainSettingsBuildRule)
++  "java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java",
+   "java/src/org/chromium/chrome/browser/settings/MainSettings.java",
+ 
+   # LINT.ThenChange(//components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java:MainSettingsClassName)
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index cdebbe6a0b..5c24802fc5 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -22,6 +22,10 @@ found in the LICENSE file.
+         android:key="local_google_sync"
+         android:order="3"
+         android:icon="@drawable/ic_google_services_48dp_with_bg"/>
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="cobalt_updates"
++        android:order="3"
++        android:icon="@drawable/ic_google_services_48dp_with_bg"/>
+     <org.chromium.components.browser_ui.settings.ChromeBasePreference
+         android:key="google_services"
+         android:order="4"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java
+new file mode 100644
+index 0000000000..7de29b1e87
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java
+@@ -0,0 +1,648 @@
++// Copyright 2026 The Cobalt Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.settings;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.app.PendingIntent;
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.content.SharedPreferences;
++import android.content.pm.PackageInfo;
++import android.content.pm.PackageInstaller;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Handler;
++import android.os.Looper;
++import android.provider.Settings;
++import android.text.InputType;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ProgressBar;
++import android.widget.TextView;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import org.chromium.base.Log;
++import org.chromium.components.signin.LocalAccountManagerDelegate;
++
++import java.io.BufferedInputStream;
++import java.io.BufferedReader;
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.io.InputStream;
++import java.io.InputStreamReader;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++import java.util.Locale;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * Lightweight GitHub Releases update checker and APK installer for Cobalt.
++ *
++ * <p>Checks {@value #LATEST_RELEASE_API} unauthenticated once the repository is public; also
++ * supports an optional read-only GitHub PAT stored only in private SharedPreferences for testing
++ * while the repository is private.
++ */
++public final class CobaltUpdateChecker {
++    private static final String TAG = "CobaltUpdater";
++    private static final String REPO = "barnabe-jouanard/cobalt";
++    private static final String LATEST_RELEASE_API =
++            "https://api.github.com/repos/" + REPO + "/releases/latest";
++    private static final String RELEASES_PAGE_URL =
++            "https://github.com/" + REPO + "/releases";
++
++    private static final String PREFS_NAME = "cobalt_updater";
++    private static final String KEY_LAST_CHECK_MS = "last_check_ms";
++    private static final String KEY_SKIPPED_VERSION = "skipped_version";
++    private static final String KEY_GITHUB_PAT = "github_pat";
++
++    private static final long CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L; // 12 hours
++    private static final Pattern VERSION_PATTERN =
++            Pattern.compile("([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)");
++    private static final Pattern APK_ASSET_PATTERN =
++            Pattern.compile("^Cobalt-arm64-.*\\.apk$");
++    private static final String INSTALL_ACTION = "fr.xinolab.cobalt.ACTION_UPDATE_INSTALL_RESULT";
++
++    private static final Handler MAIN = new Handler(Looper.getMainLooper());
++    private static volatile boolean sLaunchCheckStarted;
++
++    private static final class ReleaseInfo {
++        final String version;
++        final String tagName;
++        final String title;
++        final String body;
++        final String htmlUrl;
++        final String apkName;
++        final String apkDownloadUrl;
++        final String apkApiUrl;
++        final long apkSize;
++        final String checksumDownloadUrl;
++        final String checksumApiUrl;
++
++        ReleaseInfo(
++                String version,
++                String tagName,
++                String title,
++                String body,
++                String htmlUrl,
++                String apkName,
++                String apkDownloadUrl,
++                String apkApiUrl,
++                long apkSize,
++                String checksumDownloadUrl,
++                String checksumApiUrl) {
++            this.version = version;
++            this.tagName = tagName;
++            this.title = title;
++            this.body = body;
++            this.htmlUrl = htmlUrl;
++            this.apkName = apkName;
++            this.apkDownloadUrl = apkDownloadUrl;
++            this.apkApiUrl = apkApiUrl;
++            this.apkSize = apkSize;
++            this.checksumDownloadUrl = checksumDownloadUrl;
++            this.checksumApiUrl = checksumApiUrl;
++        }
++    }
++
++    private CobaltUpdateChecker() {}
++
++    public static String getCurrentVersion(Context context) {
++        try {
++            PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
++            return info.versionName != null ? info.versionName : "0.0.0.0";
++        } catch (Exception e) {
++            return "0.0.0.0";
++        }
++    }
++
++    public static String getStatusSummary(Context context) {
++        String ver = getCurrentVersion(context);
++        SharedPreferences prefs = prefs(context);
++        boolean hasPat = !getPat(prefs).isEmpty();
++        return "v" + ver + " · " + LocalAccountManagerDelegate.BUILD_TAG
++                + (hasPat ? " · token set" : "");
++    }
++
++    /** Silent throttled check on main browser launch. */
++    public static void checkOnLaunch(Activity activity) {
++        if (activity == null || sLaunchCheckStarted) return;
++        if (!"ChromeTabbedActivity".equals(activity.getClass().getSimpleName())) return;
++        sLaunchCheckStarted = true;
++
++        Context app = activity.getApplicationContext();
++        SharedPreferences prefs = prefs(app);
++        long now = System.currentTimeMillis();
++        if (now - prefs.getLong(KEY_LAST_CHECK_MS, 0L) < CHECK_INTERVAL_MS) return;
++        prefs.edit().putLong(KEY_LAST_CHECK_MS, now).apply();
++
++        runAsync(() -> fetchLatestRelease(activity, prefs, false));
++    }
++
++    /** Interactive check triggered from Settings. */
++    public static void checkManually(Activity activity) {
++        if (activity == null) return;
++        Context app = activity.getApplicationContext();
++        SharedPreferences prefs = prefs(app);
++        prefs.edit().putLong(KEY_LAST_CHECK_MS, System.currentTimeMillis()).apply();
++
++        AlertDialog checking = new AlertDialog.Builder(activity)
++                .setTitle("Cobalt Updates")
++                .setMessage("Checking GitHub Releases…")
++                .setCancelable(false)
++                .create();
++        checking.show();
++
++        runAsync(() -> {
++            try {
++                ReleaseInfo info = queryLatest(getPat(prefs));
++                MAIN.post(() -> {
++                    dismissQuietly(checking);
++                    if (isDead(activity)) return;
++                    if (info == null) {
++                        showSimpleDialog(
++                                activity,
++                                "No release found",
++                                "Couldn't locate a Cobalt arm64 APK in the latest release.",
++                                prefs);
++                        return;
++                    }
++                    String current = getCurrentVersion(activity);
++                    if (compareVersions(info.version, current) > 0) {
++                        showUpdateDialog(activity, info, current, prefs);
++                    } else {
++                        showSimpleDialog(
++                                activity,
++                                "You're up to date",
++                                "Installed: " + current + " (" + LocalAccountManagerDelegate.BUILD_TAG
++                                        + ")\nLatest: " + info.version + " (" + info.tagName + ")",
++                                prefs);
++                    }
++                });
++            } catch (Exception e) {
++                Log.w(TAG, "Manual update check failed", e);
++                MAIN.post(() -> {
++                    dismissQuietly(checking);
++                    if (isDead(activity)) return;
++                    showSimpleDialog(
++                            activity,
++                            "Update check failed",
++                            e.getMessage()
++                                    + "\n\nIf the repo is still private, tap \"GitHub Token\" to add a read-only token.",
++                            prefs);
++                });
++            }
++        });
++    }
++
++    private static void fetchLatestRelease(
++            Activity activity, SharedPreferences prefs, boolean ignoreSkip) {
++        try {
++            ReleaseInfo info = queryLatest(getPat(prefs));
++            if (info == null) return;
++            String current = getCurrentVersion(activity);
++            if (compareVersions(info.version, current) <= 0) return;
++            if (!ignoreSkip && info.version.equals(prefs.getString(KEY_SKIPPED_VERSION, ""))) {
++                return;
++            }
++            MAIN.post(() -> {
++                if (isDead(activity)) return;
++                showUpdateDialog(activity, info, current, prefs);
++            });
++        } catch (Exception e) {
++            Log.i(TAG, "Background update check skipped: %s", e.getMessage());
++        }
++    }
++
++    private static ReleaseInfo queryLatest(String pat) throws Exception {
++        HttpURLConnection conn = openConnection(LATEST_RELEASE_API, pat, "application/vnd.github+json");
++        try {
++            int code = conn.getResponseCode();
++            if (code == 404 && pat.isEmpty()) {
++                throw new Exception("HTTP 404 — repository may be private.");
++            }
++            if (code < 200 || code >= 300) {
++                throw new Exception("GitHub API returned HTTP " + code);
++            }
++            String body = readUtf8(conn.getInputStream());
++            JSONObject obj = new JSONObject(body);
++            String tag = obj.optString("tag_name", "");
++            String title = obj.optString("name", tag);
++            String notes = obj.optString("body", "");
++            String htmlUrl = obj.optString("html_url", RELEASES_PAGE_URL);
++            String version = extractVersion(title);
++            if (version == null) version = extractVersion(tag);
++            if (version == null) return null;
++
++            JSONArray assets = obj.optJSONArray("assets");
++            if (assets == null) return null;
++            String apkName = null;
++            String apkBrowserUrl = null;
++            String apkApiUrl = null;
++            long apkSize = 0L;
++            String sumBrowserUrl = null;
++            String sumApiUrl = null;
++            for (int i = 0; i < assets.length(); i++) {
++                JSONObject a = assets.getJSONObject(i);
++                String name = a.optString("name", "");
++                if (APK_ASSET_PATTERN.matcher(name).matches()) {
++                    apkName = name;
++                    apkBrowserUrl = a.optString("browser_download_url", "");
++                    apkApiUrl = a.optString("url", "");
++                    apkSize = a.optLong("size", 0L);
++                } else if ("SHA256SUMS.txt".equals(name)) {
++                    sumBrowserUrl = a.optString("browser_download_url", "");
++                    sumApiUrl = a.optString("url", "");
++                }
++            }
++            if (apkName == null) return null;
++            return new ReleaseInfo(
++                    version,
++                    tag,
++                    title,
++                    notes,
++                    htmlUrl,
++                    apkName,
++                    apkBrowserUrl,
++                    apkApiUrl,
++                    apkSize,
++                    sumBrowserUrl,
++                    sumApiUrl);
++        } finally {
++            conn.disconnect();
++        }
++    }
++
++    private static void showSimpleDialog(
++            Activity activity, String title, String message, SharedPreferences prefs) {
++        new AlertDialog.Builder(activity)
++                .setTitle(title)
++                .setMessage(message)
++                .setPositiveButton("OK", null)
++                .setNeutralButton("GitHub Token", (d, w) -> showTokenDialog(activity, prefs))
++                .show();
++    }
++
++    private static void showTokenDialog(Activity activity, SharedPreferences prefs) {
++        EditText input = new EditText(activity);
++        input.setHint("Optional read-only GitHub PAT (leave blank when public)");
++        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++        input.setText(getPat(prefs));
++
++        int pad = (int) (16 * activity.getResources().getDisplayMetrics().density);
++        LinearLayout container = new LinearLayout(activity);
++        container.setOrientation(LinearLayout.VERTICAL);
++        container.setPadding(pad, pad / 2, pad, 0);
++        container.addView(input);
++
++        new AlertDialog.Builder(activity)
++                .setTitle("GitHub Token (Private Repo)")
++                .setMessage("Fine-grained PAT with Contents: Read only. Clear it once Cobalt is public.")
++                .setView(container)
++                .setPositiveButton("Save", (d, w) -> {
++                    String val = input.getText() != null ? input.getText().toString().trim() : "";
++                    prefs.edit().putString(KEY_GITHUB_PAT, val).apply();
++                })
++                .setNegativeButton("Cancel", null)
++                .setNeutralButton("Clear", (d, w) -> prefs.edit().remove(KEY_GITHUB_PAT).apply())
++                .show();
++    }
++
++    private static void showUpdateDialog(
++            Activity activity, ReleaseInfo info, String currentVersion, SharedPreferences prefs) {
++        String sizeText = info.apkSize > 0
++                ? String.format(Locale.US, " (%.1f MB)", info.apkSize / (1024.0 * 1024.0))
++                : "";
++        String shortNotes = info.body != null ? info.body.trim() : "";
++        if (shortNotes.length() > 600) {
++            shortNotes = shortNotes.substring(0, 600) + "…";
++        }
++        String message = "Current: " + currentVersion + "\nNew: " + info.version + sizeText
++                + (shortNotes.isEmpty() ? "" : "\n\n" + shortNotes);
++
++        new AlertDialog.Builder(activity)
++                .setTitle("Cobalt update available")
++                .setMessage(message)
++                .setPositiveButton("Download & Install", (d, w) -> startDownloadAndInstall(activity, info, prefs))
++                .setNeutralButton("Skip", (d, w) -> prefs.edit().putString(KEY_SKIPPED_VERSION, info.version).apply())
++                .setNegativeButton("Later", null)
++                .show();
++    }
++
++    private static void startDownloadAndInstall(
++            Activity activity, ReleaseInfo info, SharedPreferences prefs) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                && !activity.getPackageManager().canRequestPackageInstalls()) {
++            new AlertDialog.Builder(activity)
++                    .setTitle("Allow app installs")
++                    .setMessage("Enable \"Install unknown apps\" for Cobalt, then tap Download & Install again.")
++                    .setPositiveButton("Open Settings", (d, w) -> {
++                        Intent intent = new Intent(
++                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
++                                Uri.parse("package:" + activity.getPackageName()));
++                        activity.startActivity(intent);
++                    })
++                    .setNegativeButton("Cancel", null)
++                    .show();
++            return;
++        }
++
++        int pad = (int) (20 * activity.getResources().getDisplayMetrics().density);
++        LinearLayout layout = new LinearLayout(activity);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        layout.setPadding(pad, pad / 2, pad, pad / 2);
++
++        TextView status = new TextView(activity);
++        status.setText("Starting download…");
++        ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
++        bar.setMax(100);
++        bar.setProgress(0);
++        layout.addView(status);
++        layout.addView(bar);
++
++        boolean[] cancelled = new boolean[1];
++        AlertDialog progress = new AlertDialog.Builder(activity)
++                .setTitle("Downloading Cobalt " + info.version)
++                .setView(layout)
++                .setCancelable(false)
++                .setNegativeButton("Cancel", (d, w) -> cancelled[0] = true)
++                .create();
++        progress.show();
++
++        Context app = activity.getApplicationContext();
++        String pat = getPat(prefs);
++        runAsync(() -> {
++            File tmpApk = new File(app.getCacheDir(), "cobalt-update.apk");
++            try {
++                // 1. Optional SHA-256 lookup
++                String expectedHash = fetchExpectedSha256(info, pat);
++
++                // 2. Download APK
++                String targetUrl = (!pat.isEmpty() && !info.apkApiUrl.isEmpty())
++                        ? info.apkApiUrl : info.apkDownloadUrl;
++                String accept = (!pat.isEmpty() && !info.apkApiUrl.isEmpty())
++                        ? "application/octet-stream" : "*/*";
++                HttpURLConnection conn = openConnection(targetUrl, pat, accept);
++                try {
++                    int code = conn.getResponseCode();
++                    if (code < 200 || code >= 300) {
++                        throw new Exception("Download failed (HTTP " + code + ")");
++                    }
++                    long total = conn.getContentLengthLong();
++                    if (total <= 0) total = info.apkSize;
++
++                    MessageDigest sha = MessageDigest.getInstance("SHA-256");
++                    byte[] buf = new byte[64 * 1024];
++                    long done = 0L;
++                    long lastUi = 0L;
++                    try (InputStream in = new BufferedInputStream(conn.getInputStream());
++                         FileOutputStream out = new FileOutputStream(tmpApk)) {
++                        int n;
++                        while ((n = in.read(buf)) != -1) {
++                            if (cancelled[0]) {
++                                throw new Exception("Cancelled.");
++                            }
++                            out.write(buf, 0, n);
++                            sha.update(buf, 0, n);
++                            done += n;
++                            long now = System.currentTimeMillis();
++                            if (now - lastUi > 150) {
++                                lastUi = now;
++                                long dCopy = done;
++                                long tCopy = total;
++                                MAIN.post(() -> {
++                                    if (tCopy > 0) {
++                                        int pct = (int) Math.min(100L, (dCopy * 100L) / tCopy);
++                                        bar.setProgress(pct);
++                                        status.setText(String.format(
++                                                Locale.US,
++                                                "%.1f / %.1f MB (%d%%)",
++                                                dCopy / (1024.0 * 1024.0),
++                                                tCopy / (1024.0 * 1024.0),
++                                                pct));
++                                    } else {
++                                        bar.setIndeterminate(true);
++                                        status.setText(String.format(
++                                                Locale.US, "%.1f MB downloaded", dCopy / (1024.0 * 1024.0)));
++                                    }
++                                });
++                            }
++                        }
++                    }
++                    String actualHash = toHex(sha.digest());
++                    if (expectedHash != null && !expectedHash.equalsIgnoreCase(actualHash)) {
++                        throw new Exception("SHA-256 mismatch! Aborting install.");
++                    }
++                } finally {
++                    conn.disconnect();
++                }
++
++                // 3. Hand off to Android PackageInstaller
++                MAIN.post(() -> {
++                    bar.setProgress(100);
++                    status.setText("Opening Android installer…");
++                });
++                installViaPackageInstaller(app, tmpApk);
++                MAIN.post(() -> dismissQuietly(progress));
++            } catch (Exception e) {
++                Log.w(TAG, "Update download/install failed", e);
++                MAIN.post(() -> {
++                    dismissQuietly(progress);
++                    if (!cancelled[0] && !isDead(activity)) {
++                        showSimpleDialog(activity, "Update failed", e.getMessage(), prefs);
++                    }
++                });
++            } finally {
++                if (tmpApk.exists()) {
++                    //noinspection ResultOfMethodCallIgnored
++                    tmpApk.delete();
++                }
++            }
++        });
++    }
++
++    private static String fetchExpectedSha256(ReleaseInfo info, String pat) {
++        if (info.checksumDownloadUrl == null && info.checksumApiUrl == null) return null;
++        try {
++            String url = (!pat.isEmpty() && info.checksumApiUrl != null && !info.checksumApiUrl.isEmpty())
++                    ? info.checksumApiUrl : info.checksumDownloadUrl;
++            if (url == null || url.isEmpty()) return null;
++            String accept = (!pat.isEmpty() && url.equals(info.checksumApiUrl))
++                    ? "application/octet-stream" : "*/*";
++            HttpURLConnection conn = openConnection(url, pat, accept);
++            try {
++                if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
++                String text = readUtf8(conn.getInputStream());
++                for (String line : text.split("\\r?\\n")) {
++                    if (line.contains(info.apkName)) {
++                        String[] parts = line.trim().split("\\s+");
++                        if (parts.length >= 1 && parts[0].length() == 64) {
++                            return parts[0];
++                        }
++                    }
++                }
++            } finally {
++                conn.disconnect();
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "SHA256SUMS fetch failed (continuing without check): %s", e.getMessage());
++        }
++        return null;
++    }
++
++    private static void installViaPackageInstaller(Context app, File apkFile) throws Exception {
++        PackageInstaller installer = app.getPackageManager().getPackageInstaller();
++        PackageInstaller.SessionParams params =
++                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
++        params.setAppPackageName(app.getPackageName());
++
++        int sessionId = installer.createSession(params);
++        try (PackageInstaller.Session session = installer.openSession(sessionId)) {
++            try (OutputStream out = session.openWrite("cobalt.apk", 0, apkFile.length());
++                 InputStream in = new FileInputStream(apkFile)) {
++                byte[] buf = new byte[64 * 1024];
++                int n;
++                while ((n = in.read(buf)) != -1) {
++                    out.write(buf, 0, n);
++                }
++                session.fsync(out);
++            }
++
++            IntentFilter filter = new IntentFilter(INSTALL_ACTION);
++            BroadcastReceiver receiver = new BroadcastReceiver() {
++                @Override
++                public void onReceive(Context context, Intent intent) {
++                    try {
++                        app.unregisterReceiver(this);
++                    } catch (Exception ignored) {
++                    }
++                    int st = intent.getIntExtra(
++                            PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
++                    if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
++                        @SuppressWarnings("deprecation")
++                        Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
++                        if (confirm != null) {
++                            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                            app.startActivity(confirm);
++                        }
++                    } else if (st != PackageInstaller.STATUS_SUCCESS) {
++                        String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
++                        Log.w(TAG, "Install failed status=%d msg=%s", st, msg);
++                    }
++                }
++            };
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
++            } else {
++                app.registerReceiver(receiver, filter);
++            }
++
++            Intent callback = new Intent(INSTALL_ACTION).setPackage(app.getPackageName());
++            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++                flags |= PendingIntent.FLAG_MUTABLE;
++            }
++            PendingIntent pi = PendingIntent.getBroadcast(app, sessionId, callback, flags);
++            session.commit(pi.getIntentSender());
++        }
++    }
++
++    private static HttpURLConnection openConnection(String urlStr, String pat, String accept)
++            throws Exception {
++        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
++        conn.setConnectTimeout(15000);
++        conn.setReadTimeout(30000);
++        conn.setInstanceFollowRedirects(true);
++        conn.setRequestProperty("Accept", accept);
++        conn.setRequestProperty("User-Agent", "CobaltBrowser/" + LocalAccountManagerDelegate.BUILD_TAG);
++        if (pat != null && !pat.isEmpty() && urlStr.startsWith("https://api.github.com/")) {
++            conn.setRequestProperty("Authorization", "Bearer " + pat);
++        }
++        return conn;
++    }
++
++    private static String readUtf8(InputStream in) throws Exception {
++        StringBuilder sb = new StringBuilder();
++        try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
++            String line;
++            while ((line = br.readLine()) != null) {
++                sb.append(line).append('\n');
++            }
++        }
++        return sb.toString();
++    }
++
++    private static String extractVersion(String s) {
++        if (s == null) return null;
++        Matcher m = VERSION_PATTERN.matcher(s);
++        return m.find() ? m.group(1) : null;
++    }
++
++    private static int compareVersions(String a, String b) {
++        String[] pa = a.split("\\.");
++        String[] pb = b.split("\\.");
++        int len = Math.max(pa.length, pb.length);
++        for (int i = 0; i < len; i++) {
++            int va = i < pa.length ? parseIntSafe(pa[i]) : 0;
++            int vb = i < pb.length ? parseIntSafe(pb[i]) : 0;
++            if (va != vb) return Integer.compare(va, vb);
++        }
++        return 0;
++    }
++
++    private static int parseIntSafe(String s) {
++        try {
++            return Integer.parseInt(s.trim());
++        } catch (Exception e) {
++            return 0;
++        }
++    }
++
++    private static String toHex(byte[] bytes) {
++        char[] hex = "0123456789abcdef".toCharArray();
++        char[] out = new char[bytes.length * 2];
++        for (int i = 0; i < bytes.length; i++) {
++            int v = bytes[i] & 0xFF;
++            out[i * 2] = hex[v >>> 4];
++            out[i * 2 + 1] = hex[v & 0x0F];
++        }
++        return new String(out);
++    }
++
++    private static SharedPreferences prefs(Context context) {
++        return context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
++    }
++
++    private static String getPat(SharedPreferences prefs) {
++        String p = prefs.getString(KEY_GITHUB_PAT, "");
++        return p != null ? p.trim() : "";
++    }
++
++    private static boolean isDead(Activity activity) {
++        return activity == null || activity.isFinishing() || activity.isDestroyed();
++    }
++
++    private static void dismissQuietly(AlertDialog dialog) {
++        try {
++            if (dialog != null && dialog.isShowing()) dialog.dismiss();
++        } catch (Exception ignored) {
++        }
++    }
++
++    private static void runAsync(Runnable r) {
++        Thread t = new Thread(r, "cobalt-updater");
++        t.setDaemon(true);
++        t.start();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+index 4f95120136..19ec3b7115 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+@@ -118,6 +118,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
+             "account_and_google_services_section";
+     public static final String PREF_SIGN_IN = "sign_in";
+     public static final String PREF_LOCAL_GOOGLE_SYNC = "local_google_sync";
++    public static final String PREF_COBALT_UPDATES = "cobalt_updates";
+     public static final String PREF_GOOGLE_SERVICES = "google_services";
+     public static final String PREF_BASICS_SECTION = "basics_section";
+     public static final String PREF_SEARCH_ENGINE = "search_engine";
+@@ -705,6 +706,17 @@ public class MainSettings extends ChromeBaseSettingsFragment
+                     });
+         }
+ 
++        Preference cobaltUpdatesPref = addPreferenceIfAbsent(PREF_COBALT_UPDATES);
++        if (cobaltUpdatesPref != null) {
++            cobaltUpdatesPref.setTitle("Cobalt Updates");
++            cobaltUpdatesPref.setSummary(CobaltUpdateChecker.getStatusSummary(getContext()));
++            cobaltUpdatesPref.setOnPreferenceClickListener(
++                    p -> {
++                        CobaltUpdateChecker.checkManually(getActivity());
++                        return true;
++                    });
++        }
++
+         updateSearchEnginePreference();
+         updateAutofillPreferences();
+         updateAddressBarPreference();
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index 67e362b878..79a45367a0 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -157,6 +157,7 @@ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+ import org.chromium.chrome.browser.reader_mode.ReaderModeTabUtils;
+ import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
++import org.chromium.chrome.browser.settings.CobaltUpdateChecker;
+ import org.chromium.chrome.browser.share.ShareDelegate;
+ import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfAndroidBridge;
+ import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfCoordinator;
+@@ -2793,6 +2794,7 @@ public class ToolbarManager
+         assert profile != null;
+ 
+         mOverrideUrlLoadingDelegate.setOpenGridTabSwitcherCallback(openGridTabSwitcherHandler);
++        CobaltUpdateChecker.checkOnLaunch(mActivity);
+ 
+         ViewStub extensionsToolbarStub =
+                 mControlContainer.findViewById(R.id.extensions_toolbar_container_stub);
