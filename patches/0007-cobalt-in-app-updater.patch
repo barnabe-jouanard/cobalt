@@ -25,12 +25,38 @@ index cdebbe6a0b..5c24802fc5 100644
      <org.chromium.components.browser_ui.settings.ChromeBasePreference
          android:key="google_services"
          android:order="4"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/about_settings/AboutChromeSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/about_settings/AboutChromeSettings.java
+index 70db74f9c1..cdaa04ce74 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/about_settings/AboutChromeSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/about_settings/AboutChromeSettings.java
+@@ -28,6 +28,7 @@ import org.chromium.components.browser_ui.settings.EmbeddableSettingsPage;
+ import org.chromium.components.browser_ui.settings.SettingsFragment;
+ import org.chromium.components.browser_ui.settings.SettingsUtils;
+ import org.chromium.components.browser_ui.util.date.CalendarFactory;
++import org.chromium.components.signin.LocalAccountManagerDelegate;
+ import org.chromium.ui.widget.Toast;
+ 
+ import java.util.Calendar;
+@@ -70,8 +71,12 @@ public class AboutChromeSettings extends ChromeBaseSettingsFragment
+ 
+         Preference p = findPreference(PREF_APPLICATION_VERSION);
+         assumeNonNull(p);
++        String chromiumVer =
++                getApplicationVersion(getActivity(), AboutSettingsBridge.getApplicationVersion())
++                        .replace("Cobalt ", "");
+         p.setSummary(
+-                getApplicationVersion(getActivity(), AboutSettingsBridge.getApplicationVersion()));
++                "Cobalt: " + LocalAccountManagerDelegate.COBALT_VERSION
++                        + "\nChromium: " + chromiumVer);
+         p.setOnPreferenceClickListener(this);
+         p = findPreference(PREF_OS_VERSION);
+         assumeNonNull(p);
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java
 new file mode 100644
-index 0000000000..7de29b1e87
+index 0000000000..8d2d69428a
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java
-@@ -0,0 +1,648 @@
+@@ -0,0 +1,680 @@
 +// Copyright 2026 The Cobalt Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -103,6 +129,8 @@ index 0000000000..7de29b1e87
 +    private static final long CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L; // 12 hours
 +    private static final Pattern VERSION_PATTERN =
 +            Pattern.compile("([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)");
++    private static final Pattern COBALT_VERSION_PATTERN =
++            Pattern.compile("(?i)(?:cobalt\\s+v?|^v)([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)");
 +    private static final Pattern APK_ASSET_PATTERN =
 +            Pattern.compile("^Cobalt-arm64-.*\\.apk$");
 +    private static final String INSTALL_ACTION = "fr.xinolab.cobalt.ACTION_UPDATE_INSTALL_RESULT";
@@ -111,6 +139,7 @@ index 0000000000..7de29b1e87
 +    private static volatile boolean sLaunchCheckStarted;
 +
 +    private static final class ReleaseInfo {
++        final String cobaltVersion;
 +        final String version;
 +        final String tagName;
 +        final String title;
@@ -124,6 +153,7 @@ index 0000000000..7de29b1e87
 +        final String checksumApiUrl;
 +
 +        ReleaseInfo(
++                String cobaltVersion,
 +                String version,
 +                String tagName,
 +                String title,
@@ -135,6 +165,7 @@ index 0000000000..7de29b1e87
 +                long apkSize,
 +                String checksumDownloadUrl,
 +                String checksumApiUrl) {
++            this.cobaltVersion = cobaltVersion;
 +            this.version = version;
 +            this.tagName = tagName;
 +            this.title = title;
@@ -164,7 +195,8 @@ index 0000000000..7de29b1e87
 +        String ver = getCurrentVersion(context);
 +        SharedPreferences prefs = prefs(context);
 +        boolean hasPat = !getPat(prefs).isEmpty();
-+        return "v" + ver + " · " + LocalAccountManagerDelegate.BUILD_TAG
++        return "Cobalt: " + LocalAccountManagerDelegate.COBALT_VERSION
++                + "\nChromium: " + ver
 +                + (hasPat ? " · token set" : "");
 +    }
 +
@@ -212,14 +244,15 @@ index 0000000000..7de29b1e87
 +                        return;
 +                    }
 +                    String current = getCurrentVersion(activity);
-+                    if (compareVersions(info.version, current) > 0) {
++                    if (isUpdateAvailable(info, current)) {
 +                        showUpdateDialog(activity, info, current, prefs);
 +                    } else {
 +                        showSimpleDialog(
 +                                activity,
 +                                "You're up to date",
-+                                "Installed: " + current + " (" + LocalAccountManagerDelegate.BUILD_TAG
-+                                        + ")\nLatest: " + info.version + " (" + info.tagName + ")",
++                                "Cobalt: " + LocalAccountManagerDelegate.COBALT_VERSION
++                                        + "\nChromium: " + current
++                                        + "\n\nLatest release: " + info.title,
 +                                prefs);
 +                    }
 +                });
@@ -245,8 +278,9 @@ index 0000000000..7de29b1e87
 +            ReleaseInfo info = queryLatest(getPat(prefs));
 +            if (info == null) return;
 +            String current = getCurrentVersion(activity);
-+            if (compareVersions(info.version, current) <= 0) return;
-+            if (!ignoreSkip && info.version.equals(prefs.getString(KEY_SKIPPED_VERSION, ""))) {
++            if (!isUpdateAvailable(info, current)) return;
++            String skipKey = info.cobaltVersion + "@" + info.version;
++            if (!ignoreSkip && skipKey.equals(prefs.getString(KEY_SKIPPED_VERSION, ""))) {
 +                return;
 +            }
 +            MAIN.post(() -> {
@@ -277,6 +311,9 @@ index 0000000000..7de29b1e87
 +            String version = extractVersion(title);
 +            if (version == null) version = extractVersion(tag);
 +            if (version == null) return null;
++            String cobaltVer = extractCobaltVersion(title);
++            if (cobaltVer == null) cobaltVer = extractCobaltVersion(tag);
++            if (cobaltVer == null) cobaltVer = "v0.0";
 +
 +            JSONArray assets = obj.optJSONArray("assets");
 +            if (assets == null) return null;
@@ -301,6 +338,7 @@ index 0000000000..7de29b1e87
 +            }
 +            if (apkName == null) return null;
 +            return new ReleaseInfo(
++                    cobaltVer,
 +                    version,
 +                    tag,
 +                    title,
@@ -361,14 +399,17 @@ index 0000000000..7de29b1e87
 +        if (shortNotes.length() > 600) {
 +            shortNotes = shortNotes.substring(0, 600) + "…";
 +        }
-+        String message = "Current: " + currentVersion + "\nNew: " + info.version + sizeText
++        String skipKey = info.cobaltVersion + "@" + info.version;
++        String message = "Current: Cobalt " + LocalAccountManagerDelegate.COBALT_VERSION
++                + " (Chromium " + currentVersion + ")\nNew: Cobalt " + info.cobaltVersion
++                + " (Chromium " + info.version + ")" + sizeText
 +                + (shortNotes.isEmpty() ? "" : "\n\n" + shortNotes);
 +
 +        new AlertDialog.Builder(activity)
 +                .setTitle("Cobalt update available")
 +                .setMessage(message)
 +                .setPositiveButton("Download & Install", (d, w) -> startDownloadAndInstall(activity, info, prefs))
-+                .setNeutralButton("Skip", (d, w) -> prefs.edit().putString(KEY_SKIPPED_VERSION, info.version).apply())
++                .setNeutralButton("Skip", (d, w) -> prefs.edit().putString(KEY_SKIPPED_VERSION, skipKey).apply())
 +                .setNegativeButton("Later", null)
 +                .show();
 +    }
@@ -406,7 +447,7 @@ index 0000000000..7de29b1e87
 +
 +        boolean[] cancelled = new boolean[1];
 +        AlertDialog progress = new AlertDialog.Builder(activity)
-+                .setTitle("Downloading Cobalt " + info.version)
++                .setTitle("Downloading Cobalt " + info.cobaltVersion)
 +                .setView(layout)
 +                .setCancelable(false)
 +                .setNegativeButton("Cancel", (d, w) -> cancelled[0] = true)
@@ -616,6 +657,23 @@ index 0000000000..7de29b1e87
 +        return sb.toString();
 +    }
 +
++    private static boolean isUpdateAvailable(ReleaseInfo info, String currentChromium) {
++        if (compareVersions(stripV(info.cobaltVersion), stripV(LocalAccountManagerDelegate.COBALT_VERSION)) > 0) {
++            return true;
++        }
++        return compareVersions(info.version, currentChromium) > 0;
++    }
++
++    private static String stripV(String v) {
++        return (v != null && (v.startsWith("v") || v.startsWith("V"))) ? v.substring(1) : (v != null ? v : "0.0");
++    }
++
++    private static String extractCobaltVersion(String s) {
++        if (s == null) return null;
++        Matcher m = COBALT_VERSION_PATTERN.matcher(s);
++        return m.find() ? "v" + m.group(1) : null;
++    }
++
 +    private static String extractVersion(String s) {
 +        if (s == null) return null;
 +        Matcher m = VERSION_PATTERN.matcher(s);
@@ -680,7 +738,7 @@ index 0000000000..7de29b1e87
 +    }
 +}
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
-index 4f95120136..19ec3b7115 100644
+index 4f95120136..3380abd464 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
 @@ -118,6 +118,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
@@ -691,6 +749,15 @@ index 4f95120136..19ec3b7115 100644
      public static final String PREF_GOOGLE_SERVICES = "google_services";
      public static final String PREF_BASICS_SECTION = "basics_section";
      public static final String PREF_SEARCH_ENGINE = "search_engine";
+@@ -696,7 +697,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
+ 
+         Preference localSyncPref = addPreferenceIfAbsent(PREF_LOCAL_GOOGLE_SYNC);
+         if (localSyncPref != null) {
+-            localSyncPref.setTitle("Google Sync Account (" + LocalAccountManagerDelegate.BUILD_TAG + ")");
++            localSyncPref.setTitle("Google Sync Account (sync " + LocalAccountManagerDelegate.SYNC_MODULE_VERSION + ")");
+             localSyncPref.setSummary(LocalAccountManagerDelegate.getStatusSummary());
+             localSyncPref.setOnPreferenceClickListener(
+                     p -> {
 @@ -705,6 +706,17 @@ public class MainSettings extends ChromeBaseSettingsFragment
                      });
          }
@@ -729,3 +796,34 @@ index 67e362b878..79a45367a0 100644
  
          ViewStub extensionsToolbarStub =
                  mControlContainer.findViewById(R.id.extensions_toolbar_container_stub);
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
+index 168b87582d..ca760d8fac 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
+@@ -43,7 +43,9 @@ import java.util.concurrent.ConcurrentHashMap;
+  */
+ @NullMarked
+ public class LocalAccountManagerDelegate implements AccountManagerDelegate {
+-    public static final String BUILD_TAG = "v1.0 chrome 159";
++    public static final String COBALT_VERSION = "v1.0";
++    public static final String SYNC_MODULE_VERSION = "v1.0";
++    public static final String BUILD_TAG = COBALT_VERSION;
+     public static final String ACTION_LOCAL_ACCOUNT_CHANGED =
+             "org.chromium.components.signin.ACTION_LOCAL_ACCOUNT_CHANGED";
+     private static final String TAG = "LocalAcctDelegate";
+@@ -280,12 +282,12 @@ public class LocalAccountManagerDelegate implements AccountManagerDelegate {
+     public static String getStatusSummary(@Nullable Context ctx) {
+         AccountConfig cfg = readConfig(ctx);
+         if (cfg == null) {
+-            return "Not signed in — tap to sign in with Google (" + BUILD_TAG + ")";
++            return "Not signed in — tap to sign in with Google";
+         }
+         if (cfg.hasMaster()) {
+-            return "Signed in: " + cfg.email + " (auto-refresh · " + BUILD_TAG + ")";
++            return "Signed in: " + cfg.email + " (auto-refresh)";
+         }
+-        return "Signed in: " + cfg.email + " (static token · " + BUILD_TAG + ")";
++        return "Signed in: " + cfg.email + " (static token)";
+     }
+ 
+     private static void broadcastAccountChanged(Context ctx) {
