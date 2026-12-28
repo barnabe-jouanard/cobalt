@@ -2,14 +2,10 @@
 
 All notable changes to Cobalt are documented here. Release titles include the exact Chromium 4-part version so Obtainium can match Android's installed `versionName`.
 
-## [v1.0.1-chrome159] — 2026-12-28 (Chromium `159.0.8154.115`)
-
-- **In-App Updater (`0007`):** Added `CobaltUpdateChecker.java` with a silent 12h launch check on `ChromeTabbedActivity`, a `Cobalt Updates` row in Settings, an optional read-only GitHub PAT dialog for private-repo testing (not needed once public), SHA-256 verification against `SHA256SUMS.txt`, and `PackageInstaller.Session` installation (zero new permissions; Obtainium config `config/obtainium.json` remains supported alongside it).
-- **Version:** Bumped in-app `BUILD_TAG` to `v1.0.1 chrome 159`.
-
 ## [v1.0-chrome159] — 2026-12-28 (Chromium `159.0.8154.115`)
 
 - **Security:** Rebased Cobalt from Chromium `159.0.8154.33` to **`159.0.8154.115`** (`e5982cbe73`), picking up the December 17, 2026 M159 security fixes (including Critical `CVE-2026-155242` and High-severity fixes) plus updated `DEPS` rolls for V8, Skia, PDFium, ANGLE, Dawn, FFmpeg, libvpx, and WebRTC.
+- **In-App Updater (`0007`):** Added `CobaltUpdateChecker.java` with a silent 12h launch check on `ChromeTabbedActivity`, a `Cobalt Updates` row in Settings, an optional read-only GitHub PAT dialog for private-repo testing (not needed once public), SHA-256 verification against `SHA256SUMS.txt`, and `PackageInstaller.Session` installation (zero new permissions; Obtainium config `config/obtainium.json` remains supported alongside it).
 - **Versioning:** Promoted in-app `BUILD_TAG` to `v1.0 chrome 159` and Android `versionName` to `159.0.8154.115`.
 - **Updates:** Added Obtainium auto-update configuration ([`config/obtainium.json`](config/obtainium.json)), update guide ([`docs/UPDATING.md`](docs/UPDATING.md)), and release automation scripts (`scripts/export-patches.sh`, `scripts/release.sh`).
 - **Repository:** Reorganized docs, patch notes, and build scripts for clean `v1.0` releases.
