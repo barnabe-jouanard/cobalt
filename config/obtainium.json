@@ -1,0 +1,20 @@
+{
+  "apps": [
+    {
+      "id": "fr.xinolab.cobalt",
+      "url": "https://github.com/barnabe-jouanard/cobalt",
+      "author": "barnabe-jouanard",
+      "name": "Cobalt",
+      "installedVersion": null,
+      "latestVersion": null,
+      "apkUrls": "[]",
+      "preferredApkIndex": 0,
+      "additionalSettings": "{\"includePrereleases\":false,\"fallbackToOlderReleases\":true,\"filterReleaseTitlesByRegEx\":\"\",\"filterReleaseNotesByRegEx\":\"\",\"verifyLatestTag\":false,\"sortMethodChoice\":\"date\",\"useLatestAssetDateAsReleaseDate\":false,\"releaseTitleAsVersion\":true,\"trackOnly\":false,\"versionExtractionRegEx\":\"([0-9]+\\\\.[0-9]+\\\\.[0-9]+\\\\.[0-9]+)\",\"matchGroupToUse\":\"$1\",\"versionDetection\":true,\"releaseDateAsVersion\":false,\"useVersionCodeAsOSVersion\":false,\"apkFilterRegEx\":\"^Cobalt-arm64-.*\\\\.apk$\",\"invertAPKFilter\":false,\"autoApkFilterByArch\":false,\"appName\":\"Cobalt\",\"appAuthor\":\"barnabe-jouanard\",\"shizukuPretendToBeGooglePlay\":false,\"allowInsecure\":false,\"exemptFromBackgroundUpdates\":false,\"skipUpdateNotifications\":false,\"about\":\"Unbranded Chromium for Android with zero-VPS Google Sync, full desktop extensions, Android Autofill, and Google Discover/Search Custom Tabs.\",\"refreshBeforeDownload\":false,\"includeZips\":false,\"zippedApkFilterRegEx\":\"\",\"exemptFromAutoUpdates\":false,\"overrideSource\":\"GitHub\"}",
+      "overrideSource": "GitHub",
+      "pinned": false,
+      "categories": [
+        "Browsers"
+      ]
+    }
+  ]
+}

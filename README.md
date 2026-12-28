@@ -1,55 +1,96 @@
-# Cobalt
+<p align="center">
+  <img src="assets/cobalt-icon.svg" width="96" height="96" alt="Cobalt icon" />
+</p>
 
-An unbranded Chromium 159 build for Android (`fr.xinolab.cobalt`) tailored for daily-driver use on phones and tablets.
+<h1 align="center">Cobalt</h1>
 
-## Features
+<p align="center">
+  Custom unbranded Chromium for Android (<code>fr.xinolab.cobalt</code>) with zero-VPS Google Sync, full Chrome extensions, Android Autofill, and integrated Google Discover/Search Custom Tabs.
+</p>
 
-- **Zero-VPS Google Sync (`0001`, `0002`):** Pure-Java on-device `gpsoauth` client (`GpsOAuthClient`) + isolated `:local_signin` WebView flow (`LocalGoogleSignInActivity`) and `LocalAccountManagerDelegate`. Syncs Bookmarks, History, Synced Tabs, Extensions, Reading List, Preferences, and Device Info directly with Google Sync without Google Play Services bindings or external servers.
-- **Full Chrome Extensions on Android (`0003`):** Built on Chromium 159 `is_desktop_android = true` with adapted phone/tablet extension patches (MV2 + MV3, Chrome Web Store auto-Desktop-Site, off-store CRX installs, phone toolbar/popups, responsive `chrome://extensions`).
-- **Android Password Manager Integration & Clean UX (`0004`):**
-  - Unblocks Android's native Autofill framework (`Google Password Manager`, 3P managers) while stripping Chromium's broken GMS-only built-in password UI/sync prompts.
-  - Disables Android Mirror account consistency so normal web Google Sign-In (`accounts.google.com`, Gmail, YouTube) works cleanly without native account-picker loops.
-  - Strips the broken unbranded NTP Discover feed card.
-  - Promotes Google Discover, Google News, and Gmail external links cleanly into integrated Custom Tabs when Cobalt is set as default browser and stock Chrome is disabled.
-  - Disables Chrome OS User-Agent spoofing so desktop-mode / tablet tabs report standard Linux/Android rather than `CrOS`.
-- **Cobalt Branding (`0005`):** Dedicated package ID (`fr.xinolab.cobalt`) and launcher/Custom-Tab label (`Cobalt`), allowing side-by-side installation alongside stock Chrome or upstream Chromium.
+<p align="center">
+  <strong>Current Release:</strong> <code>v1.0-chrome159</code> &nbsp;·&nbsp;
+  <strong>Chromium Base:</strong> <code>159.0.8154.115</code> &nbsp;·&nbsp;
+  <strong>Target:</strong> Android <code>arm64</code>
+</p>
 
-## Known Limitations
+---
 
-- **Passkeys with Google Password Manager:** Android's Credential Manager enforces a provider-maintained allowlist (`privileged_apps.json`) matching `(package_name, SHA-256 signing certificate)`. Google Play Services' `PasswordAndPasskeyService` rejects self-signed / independently signed browser APKs. Standard password autofill via Android Autofill works normally; third-party/OEM Credential Manager providers that accept non-Google browsers (such as Samsung Pass or custom-allowlist password managers) can handle passkeys if enabled in Android Settings.
-- **No Play Store Distribution:** Distributed exclusively via GitHub Releases.
+## Highlights
+
+- **Zero-VPS Google Sync (`0001`, `0002`):** Pure-Java on-device `gpsoauth` client (`GpsOAuthClient`) + isolated `:local_signin` WebView flow (`LocalGoogleSignInActivity`) and `LocalAccountManagerDelegate`. Syncs Bookmarks, History, Synced Tabs, Extensions, Reading List, Preferences, and Device Info directly with Google Sync — no Google Play Services bindings and no external relay server.
+- **Full Chrome Extensions on Android (`0003`):** Built on Chromium's `is_desktop_android = true` with adapted phone/tablet compatibility patches (MV2 + MV3, Chrome Web Store auto-Desktop-Site, off-store CRX installs, phone toolbar & popups, responsive `chrome://extensions`).
+- **Android Autofill & Clean Daily-Driver UX (`0004`):**
+  - Unblocks Android's native Autofill framework (Google Password Manager and 3P managers) while stripping Chromium's broken GMS-only password UI/warnings.
+  - Disables Android Mirror consistency so standard web Google Sign-In works cleanly without native picker loops.
+  - Strips the broken unbranded NTP Discover card.
+  - Promotes Google Discover, Google News, Google Search, and Gmail links cleanly into integrated Custom Tabs (no root required).
+  - Removes Chrome OS User-Agent spoofing so desktop-mode tabs report `X11; Linux x86_64` with `platform: "Android"` instead of `CrOS`.
+- **Cobalt Branding (`0005`):** Dedicated package ID (`fr.xinolab.cobalt`), label (`Cobalt`), and `Co²⁷` adaptive/monochrome launcher icon for clean side-by-side install alongside stock Chrome.
+- **Local-Only Extension Toggles (`0006`):** Extension enable/disable state stays strictly local per Android device while still syncing extension installs from desktop Chrome. Newly synced extensions arrive disabled by default so mobile battery isn't drained by heavy desktop extensions.
+
+## Automatic Updates (Obtainium)
+
+Cobalt ships via GitHub Releases and includes a ready-to-import **[Obtainium](https://github.com/ImranR98/Obtainium)** profile:
+
+1. Download [`config/obtainium.json`](config/obtainium.json) and import it in **Obtainium → Import/Export → Import**.
+2. While this repository is private, add a read-only GitHub PAT (`Contents: Read`) under **Obtainium → Settings → GitHub Personal Access Token**.
+3. Check for updates — Obtainium extracts the 4-part Chromium version (`159.0.8154.115`) from each release title and matches it against Android's installed `versionName`.
+
+Full setup instructions, checksum verification, and optional no-root Custom Tabs takeover commands are in [`docs/UPDATING.md`](docs/UPDATING.md).
+
+## Repository Layout
+
+```text
+cobalt/
+├── assets/                   # Co²⁷ SVG icon and 512px PNG
+├── config/
+│   ├── args.gn.template      # GN build args template (no secrets)
+│   └── obtainium.json        # Ready-to-import Obtainium OTA config
+├── docs/
+│   └── UPDATING.md           # Obtainium, manual install, Custom Tabs & release guide
+├── patches/
+│   ├── 0001..0006-*.patch    # Ordered Chromium patch series
+│   └── README.md             # Patch index and upstream base pin
+├── scripts/
+│   ├── apply-patches.sh      # Check & apply patches to a Chromium checkout
+│   ├── build.sh              # Run gn gen + autoninja chrome_public_apk
+│   ├── export-patches.sh     # Re-export patches cleanly from a Chromium tree
+│   └── release.sh            # Generate SHA256SUMS.txt and publish GitHub Release
+├── CHANGELOG.md              # Release history
+├── README.md
+└── SECURITY.md               # Signing key, token hygiene, and debuggability policy
+```
 
 ## Upstream Base
 
-- **Chromium tag:** `159.0.8154.33`
-- **Commit:** `ab2e5d8ad16ca47ad4361c9517225f1ac884d255`
+- **Chromium tag:** `159.0.8154.115`
+- **Commit:** `e5982cbe73ad11a203eb68b4c9ca5147251f7056`
+- **In-app build tag:** `v1.0 chrome 159`
 - **Target:** Android `arm64` (`chrome_public_apk`)
 
 ## Building from Source
 
-1. Check out Chromium at commit `ab2e5d8ad16ca47ad4361c9517225f1ac884d255` with `depot_tools` (`target_os = ['android']`).
+1. Check out Chromium at tag `159.0.8154.115` (`e5982cbe73ad11a203eb68b4c9ca5147251f7056`) with `depot_tools` (`target_os = ['android']`).
 2. Apply the patch series:
    ```bash
    ./scripts/apply-patches.sh /path/to/chromium/src
    ```
-3. Copy `config/args.gn.template` to `<chromium_src>/out/arm64/args.gn` and optionally configure your own release keystore (`android_keystore_path`, `android_keystore_name`, `android_keystore_password`). Never commit keystores or passwords.
+3. Copy `config/args.gn.template` to `<chromium_src>/out/arm64/args.gn` and optionally configure your own local signing keystore (`android_keystore_path`, `android_keystore_name`, `android_keystore_password`). Never commit keystores or passwords.
 4. Build:
    ```bash
    ./scripts/build.sh /path/to/chromium/src
    ```
 
-## Installing & OTA Updates
+## Known Limitations
 
-- Download `Cobalt-arm64-*.apk` from GitHub Releases and verify against `SHA256SUMS.txt`.
-- For automatic updates on Android, add this repository to [Obtainium](https://github.com/ImranR98/Obtainium) (with a read-only GitHub PAT while the repository is private).
-- **Optional Google Discover / News Custom Tabs Takeover (No Root):**
-  1. Set Cobalt as the default browser in Android Settings (or `adb shell cmd role add-role-holder android.app.role.BROWSER fr.xinolab.cobalt 0`).
-  2. Disable stock Chrome for user 0 (`adb shell pm disable-user --user 0 com.android.chrome`, reversible with `pm enable com.android.chrome`).
+- **Passkeys with Google Password Manager:** Android's Credential Manager enforces a provider allowlist (`privileged_apps.json`) matching `(package_name, SHA-256 signing certificate)`. Google Play Services rejects independently signed browser APKs for passkey creation/assertion. Password autofill via Android Autofill works normally; third-party/OEM providers that accept custom browsers (e.g., Samsung Pass) can handle passkeys if enabled in Android Settings.
+- **No Play Store Distribution:** Distributed exclusively via GitHub Releases.
 
 ## Attribution & Licensing
 
-- Patches in this repository are licensed under `BSD-3-Clause` (SPDX-License-Identifier: `BSD-3-Clause`), matching upstream Chromium.
-- Upstream Chromium source is copyrighted by The Chromium Authors under Chromium's BSD-style license.
+- Patches and scripts in this repository are provided under **`BSD-3-Clause`** (`SPDX-License-Identifier: BSD-3-Clause`), matching upstream Chromium.
+- Upstream Chromium source is licensed under Chromium's BSD-style license.
 - Extension phone/tablet compatibility patches (`0003`) are adapted from [`jqssun/android-titanium-browser`](https://github.com/jqssun/android-titanium-browser) (`v159.0.8154.58`).
-- Android Autofill and Credential Manager integration patches (`0004`) draw on architectural patterns from GrapheneOS Vanadium.
+- Android Autofill and Credential Manager patches (`0004`) draw on architectural patterns from GrapheneOS Vanadium.
 - "Chrome", "Chromium", and "Google" are trademarks of Google LLC; Cobalt is an independent unbranded build not affiliated with Google.

@@ -560,7 +560,7 @@ index 0000000000..ca757dec8b
 +}
 diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
 new file mode 100644
-index 0000000000..3b4868c8ff
+index 0000000000..168b87582d
 --- /dev/null
 +++ b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
 @@ -0,0 +1,672 @@
@@ -609,7 +609,7 @@ index 0000000000..3b4868c8ff
 + */
 +@NullMarked
 +public class LocalAccountManagerDelegate implements AccountManagerDelegate {
-+    public static final String BUILD_TAG = "v1.0-beta.3";
++    public static final String BUILD_TAG = "v1.0 chrome 159";
 +    public static final String ACTION_LOCAL_ACCOUNT_CHANGED =
 +            "org.chromium.components.signin.ACTION_LOCAL_ACCOUNT_CHANGED";
 +    private static final String TAG = "LocalAcctDelegate";
