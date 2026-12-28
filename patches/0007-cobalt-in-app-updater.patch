@@ -53,10 +53,10 @@ index 70db74f9c1..cdaa04ce74 100644
          assumeNonNull(p);
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java
 new file mode 100644
-index 0000000000..8d2d69428a
+index 0000000000..3724bf1d17
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/CobaltUpdateChecker.java
-@@ -0,0 +1,680 @@
+@@ -0,0 +1,713 @@
 +// Copyright 2026 The Cobalt Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -130,7 +130,7 @@ index 0000000000..8d2d69428a
 +    private static final Pattern VERSION_PATTERN =
 +            Pattern.compile("([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)");
 +    private static final Pattern COBALT_VERSION_PATTERN =
-+            Pattern.compile("(?i)(?:cobalt\\s+v?|^v)([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)");
++            Pattern.compile("(?i)(?:cobalt\\s+v?|^v)([0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:-(?:beta|rc)\\.?[0-9]+)?)");
 +    private static final Pattern APK_ASSET_PATTERN =
 +            Pattern.compile("^Cobalt-arm64-.*\\.apk$");
 +    private static final String INSTALL_ACTION = "fr.xinolab.cobalt.ACTION_UPDATE_INSTALL_RESULT";
@@ -395,9 +395,9 @@ index 0000000000..8d2d69428a
 +        String sizeText = info.apkSize > 0
 +                ? String.format(Locale.US, " (%.1f MB)", info.apkSize / (1024.0 * 1024.0))
 +                : "";
-+        String shortNotes = info.body != null ? info.body.trim() : "";
++        String shortNotes = info.body != null ? stripMarkdown(info.body) : "";
 +        if (shortNotes.length() > 600) {
-+            shortNotes = shortNotes.substring(0, 600) + "…";
++            shortNotes = shortNotes.substring(0, 600).trim() + "…";
 +        }
 +        String skipKey = info.cobaltVersion + "@" + info.version;
 +        String message = "Current: Cobalt " + LocalAccountManagerDelegate.COBALT_VERSION
@@ -658,10 +658,43 @@ index 0000000000..8d2d69428a
 +    }
 +
 +    private static boolean isUpdateAvailable(ReleaseInfo info, String currentChromium) {
-+        if (compareVersions(stripV(info.cobaltVersion), stripV(LocalAccountManagerDelegate.COBALT_VERSION)) > 0) {
++        if (compareCobaltVersions(info.cobaltVersion, LocalAccountManagerDelegate.COBALT_VERSION) > 0) {
 +            return true;
 +        }
 +        return compareVersions(info.version, currentChromium) > 0;
++    }
++
++    private static int compareCobaltVersions(String a, String b) {
++        String sa = stripV(a).toLowerCase(Locale.US);
++        String sb = stripV(b).toLowerCase(Locale.US);
++        String[] pa = sa.split("-", 2);
++        String[] pb = sb.split("-", 2);
++        int core = compareVersions(pa[0], pb[0]);
++        if (core != 0) return core;
++        boolean aPre = pa.length > 1;
++        boolean bPre = pb.length > 1;
++        if (!aPre && !bPre) return 0;
++        if (!aPre) return 1; // stable > beta/rc
++        if (!bPre) return -1;
++        int aRank = pa[1].startsWith("rc") ? 2 : 1;
++        int bRank = pb[1].startsWith("rc") ? 2 : 1;
++        if (aRank != bRank) return Integer.compare(aRank, bRank);
++        int aNum = parseIntSafe(pa[1].replaceAll("[^0-9]", ""));
++        int bNum = parseIntSafe(pb[1].replaceAll("[^0-9]", ""));
++        return Integer.compare(aNum, bNum);
++    }
++
++    private static String stripMarkdown(String md) {
++        String s = md.replace("\r\n", "\n").replace("\r", "\n");
++        s = s.replaceAll("(?s)```[a-zA-Z0-9_-]*\n?(.*?)```", "$1");
++        s = s.replaceAll("\\[([^\\]]+)\\]\\([^)]+\\)", "$1");
++        s = s.replaceAll("(?m)^#{1,6}\\s+", "");
++        s = s.replaceAll("(?m)^\\s*[-*_]{3,}\\s*$", "");
++        s = s.replaceAll("(?m)^\\s*[-*]\\s+", "• ");
++        s = s.replaceAll("(?m)^>\\s?", "");
++        s = s.replace("**", "").replace("__", "").replace("`", "");
++        s = s.replaceAll("\\n{3,}", "\\n\\n");
++        return s.trim();
 +    }
 +
 +    private static String stripV(String v) {
@@ -797,7 +830,7 @@ index 67e362b878..79a45367a0 100644
          ViewStub extensionsToolbarStub =
                  mControlContainer.findViewById(R.id.extensions_toolbar_container_stub);
 diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
-index 168b87582d..ca760d8fac 100644
+index 168b87582d..dc384bdcf2 100644
 --- a/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
 +++ b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
 @@ -43,7 +43,9 @@ import java.util.concurrent.ConcurrentHashMap;
@@ -805,7 +838,7 @@ index 168b87582d..ca760d8fac 100644
  @NullMarked
  public class LocalAccountManagerDelegate implements AccountManagerDelegate {
 -    public static final String BUILD_TAG = "v1.0 chrome 159";
-+    public static final String COBALT_VERSION = "v1.0";
++    public static final String COBALT_VERSION = "v1.0-beta.4";
 +    public static final String SYNC_MODULE_VERSION = "v1.0";
 +    public static final String BUILD_TAG = COBALT_VERSION;
      public static final String ACTION_LOCAL_ACCOUNT_CHANGED =
