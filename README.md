@@ -5,7 +5,7 @@
 <p align="center">Custom unbranded Chromium for Android with full desktop extensions, direct Google Sync, and integrated Discover/Search Custom Tabs.<br>No Google Play Services bindings, no relay server, no root.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.0--beta.4-2563EB" alt="Cobalt v1.0-beta.4">
+  <img src="https://img.shields.io/badge/version-v1.0-2563EB" alt="Cobalt v1.0">
   <img src="https://img.shields.io/badge/Chromium-159.0.8154.115-4285F4?logo=googlechrome&amp;logoColor=white" alt="Chromium 159.0.8154.115">
   <img src="https://img.shields.io/badge/Android-10%2B%20arm64-3DDC84?logo=android&amp;logoColor=white" alt="Android 10+ arm64">
   <img src="https://img.shields.io/badge/license-BSD--3--Clause-blue" alt="BSD-3-Clause license">
@@ -16,7 +16,7 @@
 
 > **Independent unbranded Chromium build.** Not affiliated with, endorsed by, or supported by Google. "Chrome", "Chromium", and "Google" are trademarks of Google LLC. No proprietary Google source or signing keys are distributed in this repository.
 
-> **Status (`v1.0-beta.4` · Chromium `159.0.8154.115`):** Rebased onto the December 17, 2026 M159 security fixes (including Critical `CVE-2026-155242` and updated V8, Skia, PDFium, ANGLE, Dawn, FFmpeg, libvpx, and WebRTC rolls). Adds the native in-app popup updater, clean Settings/About version labels, `Co²⁷` adaptive/monochrome icons, Google Search Custom Tabs promotion, and local-only extension ON/OFF toggles. See the [changelog](CHANGELOG.md).
+> **Status (`v1.0` · Chromium `159.0.8154.115`):** First public-ready non-debuggable release (`debuggable_apks = false`). Built on the December 17, 2026 M159 security fixes (including Critical `CVE-2026-155242` and updated V8, Skia, PDFium, ANGLE, Dawn, FFmpeg, libvpx, and WebRTC rolls) with zero-VPS Google Sync, full MV2/MV3 extensions, local-only extension toggles, Android Autofill, Google Discover/News/Search Custom Tabs, `Co²⁷` adaptive/monochrome icons, and dual update support (native in-app popup + Obtainium). See the [changelog](CHANGELOG.md).
 
 ## What it does
 
@@ -28,7 +28,7 @@
 - **Install side-by-side.** Dedicated package ID (`fr.xinolab.cobalt`), label (`Cobalt`), and `Co²⁷` adaptive/monochrome icon live peacefully next to stock Chrome.
 - **Stay updated your way.** Supports both Cobalt's native in-app popup updater (SHA-256 verified) and [Obtainium](https://github.com/ImranR98/Obtainium).
 
-| Component | Status in `v1.0-beta.4` |
+| Component | Status in `v1.0` |
 | --- | --- |
 | Chromium base | `159.0.8154.115` (`e5982cbe73`), `arm64`, Android 10+ (`minSdk 29`) |
 | Google Sync | Direct on-device auto-refresh (`sync v1.0`), no VPS or GMS required |

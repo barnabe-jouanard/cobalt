@@ -830,7 +830,7 @@ index 67e362b878..79a45367a0 100644
          ViewStub extensionsToolbarStub =
                  mControlContainer.findViewById(R.id.extensions_toolbar_container_stub);
 diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
-index 168b87582d..dc384bdcf2 100644
+index 168b87582d..ca760d8fac 100644
 --- a/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
 +++ b/components/signin/public/android/java/src/org/chromium/components/signin/LocalAccountManagerDelegate.java
 @@ -43,7 +43,9 @@ import java.util.concurrent.ConcurrentHashMap;
@@ -838,7 +838,7 @@ index 168b87582d..dc384bdcf2 100644
  @NullMarked
  public class LocalAccountManagerDelegate implements AccountManagerDelegate {
 -    public static final String BUILD_TAG = "v1.0 chrome 159";
-+    public static final String COBALT_VERSION = "v1.0-beta.4";
++    public static final String COBALT_VERSION = "v1.0";
 +    public static final String SYNC_MODULE_VERSION = "v1.0";
 +    public static final String BUILD_TAG = COBALT_VERSION;
      public static final String ACTION_LOCAL_ACCOUNT_CHANGED =
